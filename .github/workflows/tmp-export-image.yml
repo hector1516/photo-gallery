@@ -1,0 +1,38 @@
+name: TEMP export image artifact
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull published image
+        run: docker pull ghcr.io/hector1516/photo-gallery:latest
+
+      - name: Inspect
+        run: |
+          docker image inspect ghcr.io/hector1516/photo-gallery:latest \
+            --format 'id={{.Id}} arch={{.Architecture}} size={{.Size}} tags={{.RepoTags}}'
+
+      - name: Save to tar.gz
+        run: docker save ghcr.io/hector1516/photo-gallery:latest | gzip -1 > photo-gallery-image.tar.gz
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: photo-gallery-image
+          path: photo-gallery-image.tar.gz
+          retention-days: 1
+          if-no-files-found: error
