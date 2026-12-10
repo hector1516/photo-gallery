@@ -40,6 +40,7 @@ export function CameraView({
   const [countdown, setCountdown] = useState(0)
   const [filterIndex, setFilterIndex] = useState(0)
   const [capturing, setCapturing] = useState(false)
+  const [shaderError, setShaderError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!videoRef.current) return
@@ -48,6 +49,12 @@ export function CameraView({
       videoRef.current.play().catch(console.error)
     }
   }, [stream, videoRef])
+
+  useEffect(() => {
+    if (!shaderError) return
+    const t = setTimeout(() => setShaderError(null), 3000)
+    return () => clearTimeout(t)
+  }, [shaderError])
 
   const handleCapture = async () => {
     if (capturing) return
@@ -67,6 +74,11 @@ export function CameraView({
     } finally {
       setCapturing(false)
     }
+  }
+
+  const handleShaderError = (message: string) => {
+    setShaderError(message)
+    onToggleEffects()
   }
 
   const nextFilter = () => setFilterIndex((i) => (i + 1) % filters.length)
@@ -99,50 +111,63 @@ export function CameraView({
             videoRef={videoRef}
             shader={filters[filterIndex].shader}
             className="absolute inset-0 w-full h-full"
+            onReady={() => {}}
+            onError={handleShaderError}
           />
         )}
 
         <video
           ref={videoRef}
-          className={`w-full h-full object-cover ${showEffects ? 'opacity-0' : ''} ${facingMode === 'user' ? 'scale-x-[-1]' : ''}`}
+          className={`w-full h-full object-cover ${facingMode === 'user' ? 'scale-x-[-1]' : ''}`}
           autoPlay
           playsInline
           muted
         />
       </div>
 
-      <div className="absolute top-4 left-4 right-4 z-20 flex justify-between items-start p-4">
+      <AnimatePresence>
+        {shaderError && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            className="absolute top-4 right-4 z-30 bg-paper-100 text-ink-900 text-sm px-3 py-2 rounded-lg shadow-lg"
+          >
+            {shaderError}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <div className="absolute top-0 left-0 right-0 z-20 flex justify-between items-center p-4 bg-ink-900/80">
         <motion.button
           onClick={onClose}
           whileHover={{ scale: 1.1 }}
           whileTap={{ scale: 0.95 }}
-          className="glass-strong rounded-full p-3"
+          className="rounded-full bg-ink-900/60 text-white p-3 hover:bg-ink-900/80 transition-colors"
           aria-label="Cerrar cámara"
         >
-          <X className="w-6 h-6 text-white" />
+          <X className="w-6 h-6" />
         </motion.button>
-
-        <div className="flex-1" />
 
         <div className="flex items-center gap-2">
           <motion.button
             onClick={onSwitchCamera}
             whileHover={{ scale: 1.1 }}
             whileTap={{ scale: 0.95 }}
-            className="glass-strong rounded-full p-3"
+            className="rounded-full bg-ink-900/60 text-white p-3 hover:bg-ink-900/80 transition-colors"
             aria-label="Cambiar cámara"
           >
-            <RotateCcw className="w-6 h-6 text-white" />
+            <RotateCcw className="w-6 h-6" />
           </motion.button>
 
           <motion.button
             onClick={onToggleEffects}
             whileHover={{ scale: 1.1 }}
             whileTap={{ scale: 0.95 }}
-            className={`glass-strong rounded-full p-3 ${showEffects ? 'bg-eccsa-500/30' : ''}`}
+            className="rounded-full bg-ink-900/60 text-white p-3 hover:bg-ink-900/80 transition-colors"
             aria-label={showEffects ? 'Desactivar efectos' : 'Activar efectos'}
           >
-            <Sparkles className="w-6 h-6 text-white" />
+            <Sparkles className="w-6 h-6" />
           </motion.button>
         </div>
       </div>
@@ -154,7 +179,7 @@ export function CameraView({
           exit={{ opacity: 0, y: -20 }}
           className="absolute bottom-32 left-1/2 -translate-x-1/2 z-20"
         >
-          <div className="flex gap-2 glass-strong rounded-2xl px-4 py-2 shadow-2xl">
+          <div className="flex gap-2 bg-ink-900/80 rounded-2xl px-4 py-2 shadow-2xl">
             {filters.map((filter, index) => (
               <motion.button
                 key={filter.name}
@@ -163,8 +188,8 @@ export function CameraView({
                 whileTap={{ scale: 0.9 }}
                 className={`px-4 py-2 rounded-xl text-sm font-medium transition-all duration-200 ${
                   filterIndex === index
-                    ? 'bg-eccsa-500 text-white shadow-lg shadow-eccsa-500/40'
-                    : 'text-white/90 hover:bg-white/10'
+                    ? 'bg-teal-700 text-white'
+                    : 'text-ink-100 hover:bg-white/10'
                 }`}
               >
                 {filter.name}
@@ -174,52 +199,42 @@ export function CameraView({
         </motion.div>
       )}
 
-      <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-20 flex items-center gap-4">
-        <motion.button
-          onClick={prevFilter}
-          disabled={!showEffects}
-          whileHover={{ scale: 1.1 }}
-          whileTap={{ scale: 0.9 }}
-          className="glass-strong rounded-full p-4 disabled:opacity-40"
-          aria-label="Filtro anterior"
-        >
-          <ChevronLeft className="w-7 h-7 text-white" />
-        </motion.button>
+      <div className="absolute bottom-0 left-0 right-0 z-20 flex items-center justify-center gap-4 p-4 bg-ink-900/80">
+        {showEffects && (
+          <motion.button
+            onClick={prevFilter}
+            whileHover={{ scale: 1.1 }}
+            whileTap={{ scale: 0.9 }}
+            className="rounded-full bg-ink-900/60 text-white p-4 hover:bg-ink-900/80 transition-colors"
+            aria-label="Filtro anterior"
+          >
+            <ChevronLeft className="w-7 h-7" />
+          </motion.button>
+        )}
 
         <motion.button
           onClick={handleCapture}
           disabled={capturing}
           whileHover={{ scale: 1.05 }}
           whileTap={{ scale: 0.92 }}
-          className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-white/90 backdrop-blur-xl border-4 border-white/30 flex items-center justify-center shadow-2xl shadow-black/20 disabled:opacity-60"
+          className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-full border-4 border-white/40 flex items-center justify-center disabled:opacity-60"
           aria-label="Capturar foto"
         >
-          <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-gradient-to-br from-eccsa-500 to-eccsa-700 animate-pulse-soft" />
-          <div className="absolute inset-0 rounded-full border-2 border-white/30 animate-ping" />
+          <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-rojo-500" />
         </motion.button>
 
-        <motion.button
-          onClick={nextFilter}
-          disabled={!showEffects}
-          whileHover={{ scale: 1.1 }}
-          whileTap={{ scale: 0.9 }}
-          className="glass-strong rounded-full p-4 disabled:opacity-40"
-          aria-label="Siguiente filtro"
-        >
-          <ChevronRight className="w-7 h-7 text-white" />
-        </motion.button>
+        {showEffects && (
+          <motion.button
+            onClick={nextFilter}
+            whileHover={{ scale: 1.1 }}
+            whileTap={{ scale: 0.9 }}
+            className="rounded-full bg-ink-900/60 text-white p-4 hover:bg-ink-900/80 transition-colors"
+            aria-label="Siguiente filtro"
+          >
+            <ChevronRight className="w-7 h-7" />
+          </motion.button>
+        )}
       </div>
-
-      {showEffects && (
-        <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="absolute bottom-28 left-1/2 -translate-x-1/2 z-20 glass-strong px-4 py-2 rounded-xl text-center text-sm"
-        >
-          Filtro: <span className="font-medium text-eccsa-500 capitalize">{filters[filterIndex].name}</span>
-          <kbd className="ml-2 px-2 py-0.5 bg-white/10 rounded">← →</kbd> para cambiar
-        </motion.div>
-      )}
 
       <AnimatePresence>
         {countdown > 0 && (
@@ -235,7 +250,7 @@ export function CameraView({
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 2, opacity: 0 }}
               transition={{ duration: 0.3 }}
-              className="text-9xl font-bold text-white/90 font-mono drop-shadow-[0_0_20px_rgba(0,0,0,0.5)]"
+              className="text-9xl font-bold text-white font-mono drop-shadow-[0_0_20px_rgba(0,0,0,0.5)]"
             >
               {countdown}
             </motion.span>

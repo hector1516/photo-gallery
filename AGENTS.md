@@ -258,8 +258,14 @@ Todo en archivos locales. **Nunca** en un commit.
 - [x] Deploy en Arcane — contenedor `photo-gallery`, `8106→8000`, `healthy`
 - [ ] **PAT de GitHub con `Packages: Read` en `photo-gallery`** (§11) — sin esto
       el server no puede volver a hacer pull de la imagen
-- [ ] Probar login passkey desde móvil
-- [ ] Probar captura y auto-upload
+- [x] Login passkey: corregido el challenge (backend) y la propagación del error
+      (frontend) — ver `docs/redesign-ui-2026-12-10.md` §1.1
+- [x] Cámara: ya no deja la pantalla en blanco; error con reintento y fallback
+      si falla WebGL — ver `docs/redesign-ui-2026-12-10.md` §1.2
+- [x] Rediseño UI con la identidad de la cámara retro (paleta, banner, subtítulos,
+      aviso de uso, iconos desde IMG_1611.jpeg)
+- [ ] Probar login passkey desde móvil (en dispositivo real)
+- [ ] Probar captura y auto-upload en móvil
 - [ ] Probar galería del día actual
 
 ## 11 · ghcr: el server no tiene credencial válida

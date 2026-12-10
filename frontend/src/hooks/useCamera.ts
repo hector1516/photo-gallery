@@ -1,68 +1,94 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 
+function cameraErrorMessage(error: any): string {
+  switch (error?.name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return 'No diste permiso para usar la cámara. Actívalo en el candado de la barra de direcciones y vuelve a intentar.'
+    case 'NotFoundError':
+    case 'OverconstrainedError':
+      return 'No se encontró ninguna cámara en este equipo.'
+    case 'NotReadableError':
+      return 'Otra aplicación está usando la cámara. Ciérrala e intenta de nuevo.'
+    default:
+      return error?.message || 'No se pudo abrir la cámara.'
+  }
+}
+
 export function useCamera() {
   const [stream, setStream] = useState<MediaStream | null>(null)
   const [cameraActive, setCameraActive] = useState(false)
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment')
   const [error, setError] = useState<string | null>(null)
+  const [starting, setStarting] = useState(false)
 
   const videoRef = useRef<HTMLVideoElement>(null)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const streamRef = useRef<MediaStream | null>(null)
 
-  const startCamera = useCallback(async (mode: 'environment' | 'user' = 'environment') => {
-    try {
-      setError(null)
-      const mediaStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: mode,
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-        },
-        audio: false,
-      })
-
-      setStream(mediaStream)
-      setFacingMode(mode)
-      setCameraActive(true)
-
-      if (typeof window !== 'undefined' && window.dispatchEvent) {
-        window.dispatchEvent(new CustomEvent('camera-started', { detail: { facingMode: mode } }))
-      }
-    } catch (err: any) {
-      setError(err.message || 'No se pudo acceder a la cámara')
-      setCameraActive(false)
-    }
+  const stopTracks = useCallback((target: MediaStream | null) => {
+    target?.getTracks().forEach((track) => track.stop())
   }, [])
 
-  const stopCamera = useCallback(() => {
-    if (stream) {
-      stream.getTracks().forEach(track => track.stop())
-      setStream(null)
-      setCameraActive(false)
-    }
-  }, [stream])
+  const startCamera = useCallback(
+    async (mode: 'environment' | 'user' = 'environment'): Promise<boolean> => {
+      setStarting(true)
+      setError(null)
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('Este navegador no deja usar la cámara. Prueba con Chrome, Safari o Edge.')
+        }
 
-  const switchCamera = useCallback(async () => {
+        const mediaStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: mode,
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
+          audio: false,
+        })
+
+        // Libera la camara anterior antes de abrir la nueva
+        stopTracks(streamRef.current)
+        streamRef.current = mediaStream
+        setStream(mediaStream)
+        setFacingMode(mode)
+        setCameraActive(true)
+        return true
+      } catch (err: any) {
+        setError(cameraErrorMessage(err))
+        setCameraActive(false)
+        return false
+      } finally {
+        setStarting(false)
+      }
+    },
+    [stopTracks]
+  )
+
+  const stopCamera = useCallback(() => {
+    stopTracks(streamRef.current)
+    streamRef.current = null
+    setStream(null)
+    setCameraActive(false)
+  }, [stopTracks])
+
+  const switchCamera = useCallback(async (): Promise<boolean> => {
     const newMode = facingMode === 'environment' ? 'user' : 'environment'
-    if (stream) {
-      stream.getTracks().forEach(track => track.stop())
-    }
-    await startCamera(newMode)
+    return startCamera(newMode)
   }, [facingMode, startCamera])
 
   const capturePhoto = useCallback(async (): Promise<Blob | null> => {
     const video = videoRef.current
-    const canvas = document.createElement('canvas')
-
     if (!video || video.readyState !== video.HAVE_ENOUGH_DATA) {
-      throw new Error('Video no listo para capturar')
+      throw new Error('La cámara todavía no está lista')
     }
 
+    const canvas = document.createElement('canvas')
     canvas.width = video.videoWidth
     canvas.height = video.videoHeight
 
     const ctx = canvas.getContext('2d', { willReadFrequently: true })
-    if (!ctx) throw new Error('No se pudo obtener contexto del canvas')
+    if (!ctx) throw new Error('No se pudo preparar la captura')
 
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
 
@@ -70,7 +96,7 @@ export function useCamera() {
       canvas.toBlob(
         (blob) => {
           if (blob) resolve(blob)
-          else reject(new Error('Error al crear blob'))
+          else reject(new Error('No se pudo guardar la foto'))
         },
         'image/jpeg',
         0.85
@@ -78,22 +104,21 @@ export function useCamera() {
     })
   }, [])
 
-  // Cleanup on unmount
+  // Al desmontar, suelta la camara
   useEffect(() => {
     return () => {
-      if (stream) {
-        stream.getTracks().forEach(track => track.stop())
-      }
+      stopTracks(streamRef.current)
+      streamRef.current = null
     }
-  }, [stream])
+  }, [stopTracks])
 
   return {
     stream,
     cameraActive,
     facingMode,
     error,
+    starting,
     videoRef,
-    canvasRef: { current: document.createElement('canvas') } as React.RefObject<HTMLCanvasElement>,
     startCamera,
     stopCamera,
     switchCamera,

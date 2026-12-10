@@ -286,13 +286,16 @@ def passkey_login_options(body: Optional[PasskeyLoginStart] = None):
         finally:
             conn.close()
 
+    # El challenge del JWT debe ser EXACTAMENTE el que se manda al navegador:
+    # si difieren, la verificación falla siempre con InvalidChallenge.
+    state, challenge = _issue_challenge("login")
     options = generate_authentication_options(
         rp_id=RP_ID,
+        challenge=challenge,
         allow_credentials=allow_credentials or None,
         user_verification=UserVerificationRequirement.PREFERRED,
         timeout=60000,
     )
-    state, _challenge = _issue_challenge("login")
     return {"options": json.loads(options_to_json(options)), "state": state, "rp": RP_ID}
 
 
@@ -350,7 +353,8 @@ def passkey_login_verify(body: PasskeyLoginFinish, request: Request = None):
                 credential_current_sign_count=int(row["SignCount"] or 0),
                 require_user_verification=False,
             )
-        except Exception:
+        except Exception as exc:
+            print(f"[passkey] login FAIL cred={credential_id[:12]}: {exc}", flush=True)
             raise HTTPException(status_code=401, detail="No se pudo verificar la passkey")
 
         # El sign count es anti-replay best effort; no bloquea el login.
@@ -390,9 +394,11 @@ def passkey_register_options(
     finally:
         conn.close()
 
+    state, challenge = _issue_challenge("register")
     options = generate_registration_options(
         rp_id=RP_ID,
         rp_name=RP_NAME,
+        challenge=challenge,
         user_id=str(current_user["id"]).encode("utf-8"),
         user_name=current_user["email"],
         user_display_name=(body.display_name if body else None) or current_user["nombre"],
@@ -404,7 +410,6 @@ def passkey_register_options(
         exclude_credentials=exclude_credentials or None,
         timeout=60000,
     )
-    state, _challenge = _issue_challenge("register")
     return {"options": json.loads(options_to_json(options)), "state": state}
 
 
@@ -427,7 +432,8 @@ def passkey_register_verify(
             expected_origin=origin,
             require_user_verification=False,
         )
-    except Exception:
+    except Exception as exc:
+        print(f"[passkey] register FAIL uid={current_user['id']}: {exc}", flush=True)
         raise HTTPException(status_code=400, detail="No se pudo registrar la passkey")
 
     cred_id = bytes_to_base64url(verification.credential_id)

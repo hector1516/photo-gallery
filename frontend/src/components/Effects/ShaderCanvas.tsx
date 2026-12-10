@@ -6,6 +6,10 @@ interface ShaderCanvasProps {
   videoRef: React.RefObject<HTMLVideoElement>
   shader: string
   className?: string
+  /** Se avisa cuando el filtro ya dibuja (el video se puede ocultar). */
+  onReady?: () => void
+  /** Se avisa cuando WebGL no sirve: el video se muestra sin filtro. */
+  onError?: (message: string) => void
 }
 
 const shaders: Record<string, { vertex: string; fragment: string }> = {
@@ -40,26 +44,23 @@ const shaders: Record<string, { vertex: string; fragment: string }> = {
       precision highp float;
       varying vec2 v_texCoord;
       uniform sampler2D u_texture;
-      uniform float u_time;
 
       void main() {
         vec4 color = texture2D(u_texture, v_texCoord);
-        
-        // Sepia tone
+
+        // Sepia
         float r = color.r * 0.393 + color.g * 0.769 + color.b * 0.189;
         float g = color.r * 0.349 + color.g * 0.686 + color.b * 0.168;
         float b = color.r * 0.272 + color.g * 0.534 + color.b * 0.131;
-        
-        // Vignette
+
+        // Vineta
         vec2 center = v_texCoord - 0.5;
-        float vignette = 1.0 - length(center) * 1.2;
-        vignette = smoothstep(0.0, 1.0, vignette);
-        
-        // Film grain
+        float vignette = smoothstep(0.0, 1.0, 1.0 - length(center) * 1.2);
+
+        // Grano de pelicula
         float grain = fract(sin(dot(v_texCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 0.02;
-        
-        vec3 finalColor = vec3(r, g, b) * vignette + vec3(grain);
-        gl_FragColor = vec4(finalColor, 1.0);
+
+        gl_FragColor = vec4(vec3(r, g, b) * vignette + vec3(grain), 1.0);
       }
     `,
   },
@@ -80,16 +81,13 @@ const shaders: Record<string, { vertex: string; fragment: string }> = {
       void main() {
         vec4 color = texture2D(u_texture, v_texCoord);
         float gray = dot(color.rgb, vec3(0.299, 0.587, 0.114));
-        
-        // High contrast B&W
-        float contrast = 1.2;
-        float brightness = 0.05;
-        float gray = (gray - 0.5) * contrast + 0.5 + brightness;
-        gray = clamp(gray, 0.0, 1.0);
-        
-        // Film grain
+
+        // Contraste alto
+        gray = clamp((gray - 0.5) * 1.2 + 0.5 + 0.05, 0.0, 1.0);
+
+        // Grano de pelicula
         float grain = fract(sin(dot(v_texCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 0.03;
-        
+
         gl_FragColor = vec4(vec3(gray) + grain, 1.0);
       }
     `,
@@ -116,27 +114,22 @@ const shaders: Record<string, { vertex: string; fragment: string }> = {
       void main() {
         vec2 uv = v_texCoord;
         vec4 color = texture2D(u_texture, uv);
-        
-        // Random glitch offsets
+
         float glitch = step(0.98, sin(u_time * 10.0 + uv.x * 100.0));
         float glitch2 = step(0.95, sin(u_time * 15.0 + uv.y * 100.0));
-        
+
         vec2 offset = vec2(glitch * 0.02, glitch2 * 0.01);
-        vec2 uvGlitched = uv + offset;
-        
-        vec4 glitchColor = texture2D(u_texture, uvGlitched);
-        
-        // RGB shift
+        vec4 glitchColor = texture2D(u_texture, uv + offset);
+
         float r = texture2D(u_texture, uv + vec2(0.005 * sin(u_time * 5.0), 0.0)).r;
         float g = texture2D(u_texture, uv + vec2(-0.003 * sin(u_time * 7.0), 0.0)).g;
         float b = texture2D(u_texture, uv + vec2(0.002 * sin(u_time * 3.0), 0.0)).b;
-        
+
         vec3 finalColor = mix(color.rgb, vec3(r, g, b), glitch + glitch2 * 0.5);
-        
-        // Scanlines
+
         float scanline = sin(v_texCoord.y * 800.0 + u_time * 2.0) * 0.02;
         finalColor -= scanline;
-        
+
         gl_FragColor = vec4(finalColor, 1.0);
       }
     `,
@@ -158,15 +151,14 @@ const shaders: Record<string, { vertex: string; fragment: string }> = {
       void main() {
         vec4 color = texture2D(u_texture, v_texCoord);
         float intensity = dot(color.rgb, vec3(0.299, 0.587, 0.114));
-        
-        // Thermal color mapping
+
         vec3 thermal;
-        if (intensity < 0.2) thermal = vec3(0.0, 0.0, 0.5);           // Cold - Blue
-        else if (intensity < 0.4) thermal = vec3(0.0, 0.5, 1.0);      // Cool - Cyan
-        else if (intensity < 0.6) thermal = vec3(0.0, 1.0, 0.0);      // Warm - Green
-        else if (intensity < 0.8) thermal = vec3(1.0, 1.0, 0.0);      // Hot - Yellow
-        else thermal = vec3(1.0, 0.0, 0.0);                           // Hot - Red
-        
+        if (intensity < 0.2) thermal = vec3(0.0, 0.0, 0.5);
+        else if (intensity < 0.4) thermal = vec3(0.0, 0.5, 1.0);
+        else if (intensity < 0.6) thermal = vec3(0.0, 1.0, 0.0);
+        else if (intensity < 0.8) thermal = vec3(1.0, 1.0, 0.0);
+        else thermal = vec3(1.0, 0.0, 0.0);
+
         gl_FragColor = vec4(thermal, 1.0);
       }
     `,
@@ -187,47 +179,57 @@ const shaders: Record<string, { vertex: string; fragment: string }> = {
       uniform float u_time;
 
       void main() {
-        vec4 color = texture2D(u_texture, v_texCoord);
-        
-        // RGB channel separation with time-based animation
         float offset = sin(u_time * 3.0) * 0.008;
-        
+
         float r = texture2D(u_texture, v_texCoord + vec2(offset, 0.0)).r;
         float g = texture2D(u_texture, v_texCoord).g;
         float b = texture2D(u_texture, v_texCoord - vec2(offset, 0.0)).b;
-        
-        // Neon glow effect
+
         float brightness = dot(vec3(0.299, 0.587, 0.114), vec3(r, g, b));
         vec3 glow = vec3(0.0, 1.0, 1.0) * smoothstep(0.7, 1.0, brightness) * 0.5;
         glow += vec3(1.0, 0.0, 1.0) * smoothstep(0.5, 0.7, brightness) * 0.3;
-        
-        // Scanlines
+
         float scanlines = sin(v_texCoord.y * 600.0) * 0.1;
-        
+
         vec3 finalColor = vec3(r, g, b) + glow - scanlines;
         finalColor = clamp(finalColor, 0.0, 1.0);
-        
+
         gl_FragColor = vec4(finalColor, 1.0);
       }
     `,
   },
 }
 
-interface ShaderCanvasProps {
-  videoRef: React.RefObject<HTMLVideoElement>
-  shader: string
-  className?: string
+function compileShader(
+  gl: WebGLRenderingContext,
+  type: number,
+  source: string
+): WebGLShader | null {
+  const shader = gl.createShader(type)
+  if (!shader) return null
+  gl.shaderSource(shader, source)
+  gl.compileShader(shader)
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    console.error('Shader compile error:', gl.getShaderInfoLog(shader))
+    gl.deleteShader(shader)
+    return null
+  }
+  return shader
 }
 
-export function ShaderCanvas({ videoRef, shader, className }: ShaderCanvasProps) {
+export function ShaderCanvas({ videoRef, shader, className, onReady, onError }: ShaderCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const glRef = useRef<WebGLRenderingContext | null>(null)
-  const programRef = useRef<WebGLProgram | null>(null)
-  const [ready, setReady] = useState(false)
-  const timeRef = useRef(0)
   const animationRef = useRef<number>()
+  const [painted, setPainted] = useState(false)
+  const readyRef = useRef(false)
 
-  const shaderConfig = shaders[shader] || shaders.normal
+  // Los callbacks van por ref: si no, el efecto se reinicia en cada render
+  const onReadyRef = useRef(onReady)
+  const onErrorRef = useRef(onError)
+  useEffect(() => {
+    onReadyRef.current = onReady
+    onErrorRef.current = onError
+  }, [onReady, onError])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -239,18 +241,24 @@ export function ShaderCanvas({ videoRef, shader, className }: ShaderCanvasProps)
       preserveDrawingBuffer: false,
     })
 
-    if (!gl) return
+    if (!gl) {
+      onErrorRef.current?.('Este equipo no pudo iniciar el filtro de la cámara')
+      return
+    }
 
-    glRef.current = gl
-
-    // Compile shaders
     const vertexShader = compileShader(gl, gl.VERTEX_SHADER, shaders[shader]?.vertex || shaders.normal.vertex)
     const fragmentShader = compileShader(gl, gl.FRAGMENT_SHADER, shaders[shader]?.fragment || shaders.normal.fragment)
 
-    if (!vertexShader || !fragmentShader) return
+    if (!vertexShader || !fragmentShader) {
+      onErrorRef.current?.('No se pudo preparar el filtro de la cámara')
+      return
+    }
 
     const program = gl.createProgram()
-    if (!program) return
+    if (!program) {
+      onErrorRef.current?.('No se pudo preparar el filtro de la cámara')
+      return
+    }
 
     gl.attachShader(program, vertexShader)
     gl.attachShader(program, fragmentShader)
@@ -258,20 +266,13 @@ export function ShaderCanvas({ videoRef, shader, className }: ShaderCanvasProps)
 
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       console.error('Shader link error:', gl.getProgramInfoLog(program))
+      onError?.('No se pudo preparar el filtro de la cámara')
       return
     }
 
-    programRef.current = program
     gl.useProgram(program)
 
-    // Setup geometry
-    const positions = new Float32Array([
-      -1, -1,
-       1, -1,
-      -1,  1,
-       1,  1,
-    ])
-
+    const positions = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1])
     const positionBuffer = gl.createBuffer()
     gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer)
     gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW)
@@ -280,25 +281,20 @@ export function ShaderCanvas({ videoRef, shader, className }: ShaderCanvasProps)
     gl.enableVertexAttribArray(positionLocation)
     gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0)
 
-    // Create texture
     const texture = gl.createTexture()
     gl.bindTexture(gl.TEXTURE_2D, texture)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.bindTexture(gl.TEXTURE_2D, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
 
-    const textureLocation = gl.getUniformLocation(program, 'u_texture')
     const timeLocation = gl.getUniformLocation(program, 'u_time')
+    const textureLocation = gl.getUniformLocation(program, 'u_texture')
 
-    setReady(true)
+    // Sin esto el video sale volteado verticalmente
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
 
-    // Animation loop
     const render = (time: number) => {
-      if (!glRef.current || !programRef.current || !videoRef.current) return
-
-      const gl = glRef.current
-      const program = programRef.current
       const video = videoRef.current
 
       if (!video || video.readyState !== video.HAVE_ENOUGH_DATA) {
@@ -306,27 +302,27 @@ export function ShaderCanvas({ videoRef, shader, className }: ShaderCanvasProps)
         return
       }
 
-      // Update canvas size
       if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
         canvas.width = video.videoWidth
         canvas.height = video.videoHeight
         gl.viewport(0, 0, canvas.width, canvas.height)
       }
 
-      gl.clearColor(0, 0, 0, 1)
-      gl.clear(gl.COLOR_BUFFER_BIT)
-
-      // Update video texture
       gl.bindTexture(gl.TEXTURE_2D, texture)
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video)
 
       gl.useProgram(program)
-      gl.uniform1i(gl.getUniformLocation(program, 'u_texture'), 0)
+      gl.uniform1i(textureLocation, 0)
       if (timeLocation) gl.uniform1f(timeLocation, time * 0.001)
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
 
-      timeRef.current = time
+      if (!readyRef.current) {
+        readyRef.current = true
+        setPainted(true)
+        onReady?.()
+      }
+
       animationRef.current = requestAnimationFrame(render)
     }
 
@@ -334,37 +330,25 @@ export function ShaderCanvas({ videoRef, shader, className }: ShaderCanvasProps)
 
     return () => {
       if (animationRef.current) cancelAnimationFrame(animationRef.current)
-      if (glRef.current && programRef.current) {
-        glRef.current.deleteProgram(programRef.current)
-      }
+      gl.deleteProgram(program)
+      readyRef.current = false
     }
-  }, [shader])
+  }, [shader, videoRef, onReady, onError])
 
-  const compileShader = (gl: WebGLRenderingContext, type: number, source: string): WebGLShader | null => {
-    const shader = gl.createShader(type)
-    if (!shader) return null
-    gl.shaderSource(shader, source)
-    gl.compileShader(shader)
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      console.error('Shader compile error:', gl.getShaderInfoLog(shader))
-      gl.deleteShader(shader)
-      return null
-    }
-    return shader
-  }
-
-  if (!ready) {
-    return (
-      <canvas
-        ref={canvasRef}
-        className={className}
-        style={{ width: '100%', height: '100%', display: 'block' }}
-        aria-hidden="true"
-      />
-    )
-  }
-
-  return <canvas ref={canvasRef} className={className} style={{ width: '100%', height: '100%', display: 'block' }} />
+  return (
+    <canvas
+      ref={canvasRef}
+      className={className}
+      style={{
+        width: '100%',
+        height: '100%',
+        display: 'block',
+        opacity: painted ? 1 : 0,
+        transition: 'opacity 120ms ease-out',
+      }}
+      aria-hidden="true"
+    />
+  )
 }
 
 export default ShaderCanvas

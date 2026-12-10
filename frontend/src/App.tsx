@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Camera, Images, LogOut, Sparkles } from 'lucide-react'
+import { Camera, Images, RefreshCw } from 'lucide-react'
+import { AppBanner } from './components/AppBanner'
+import { FirstRunNote } from './components/FirstRunNote'
 import { CameraView } from './components/CameraView'
 import { Gallery } from './components/Gallery'
 import { PasskeyLogin } from './components/PasskeyLogin'
@@ -10,7 +12,7 @@ import { useWebAuthn } from './hooks/useWebAuthn'
 import { webauthn } from './services/webauthn'
 import { api } from './services/api'
 
-type View = 'main' | 'camera' | 'gallery'
+type View = 'main' | 'gallery'
 
 function todayISO(): string {
   const now = new Date()
@@ -20,9 +22,22 @@ function todayISO(): string {
 
 function App() {
   const { token, user, setToken, setUser, logout, photos, setPhotos, loading, setLoading } = useStore()
-  const { startCamera, stopCamera, capturePhoto, cameraActive, videoRef, stream, facingMode, setFacingMode } = useCamera()
+  const {
+    startCamera,
+    stopCamera,
+    capturePhoto,
+    cameraActive,
+    videoRef,
+    stream,
+    facingMode,
+    error: cameraError,
+    starting: cameraStarting,
+    switchCamera,
+  } = useCamera()
   const { isSupported: passkeySupported } = useWebAuthn()
+
   const [view, setView] = useState<View>('main')
+  const [cameraStatus, setCameraStatus] = useState<'idle' | 'starting' | 'error'>('idle')
   const [showEffects, setShowEffects] = useState(true)
 
   const loadPhotos = useCallback(async () => {
@@ -49,31 +64,31 @@ function App() {
     api.setToken(data.token)
     setToken(data.token)
     setUser(data.user)
-    setView('main')
   }
 
   const handlePasskeyLogin = async () => {
-    try {
-      const { options, state } = await webauthn.getAuthenticationOptions()
-      const credential = await webauthn.authenticate(options)
-      const data = await webauthn.verifyAuthentication(credential, state)
-      api.setToken(data.token)
-      setToken(data.token)
-      setUser(data.user)
-      setView('main')
-    } catch (error: any) {
-      throw new Error(error.message || 'No se pudo iniciar sesión con Passkey')
-    }
+    const { options, state } = await webauthn.getAuthenticationOptions()
+    const credential = await webauthn.authenticate(options)
+    const data = await webauthn.verifyAuthentication(credential, state)
+    api.setToken(data.token)
+    setToken(data.token)
+    setUser(data.user)
   }
 
   const handleOpenCamera = async () => {
-    setView('camera')
-    await startCamera(facingMode)
+    setCameraStatus('starting')
+    const ok = await startCamera(facingMode)
+    setCameraStatus(ok ? 'idle' : 'error')
   }
 
   const handleCloseCamera = () => {
     stopCamera()
-    setView('main')
+    setCameraStatus('idle')
+  }
+
+  const handleSwitchCamera = async () => {
+    const ok = await switchCamera()
+    if (!ok) setCameraStatus('error')
   }
 
   const handleCapture = async () => {
@@ -94,6 +109,7 @@ function App() {
     logout()
     stopCamera()
     setView('main')
+    setCameraStatus('idle')
   }
 
   if (!token) {
@@ -107,114 +123,86 @@ function App() {
   }
 
   return (
-    <div className="min-h-screen bg-surface-50 dark:bg-surface-950 transition-colors duration-300">
-      <header className="sticky top-0 z-40 glass-strong border-b border-surface-200 dark:border-surface-700">
-        <div className="mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <motion.div
-                initial={{ scale: 0, rotate: -180 }}
-                animate={{ scale: 1, rotate: 0 }}
-                transition={{ duration: 0.6, ease: [0.34, 1.56, 0.64, 1] }}
-                className="p-2 bg-gradient-to-br from-eccsa-500 to-eccsa-700 rounded-xl"
-              >
-                <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.2A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.2A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
-                </svg>
-              </motion.div>
-              <div>
-                <h1 className="text-xl font-bold text-surface-900 dark:text-white">Galería ECCSA</h1>
-                <p className="text-xs text-surface-500 dark:text-surface-400">Comparte momentos, sin autoría</p>
-              </div>
-            </div>
+    <div className="min-h-screen bg-paper-50 text-ink-800">
+      <AppBanner user={user} onLogout={handleLogout} />
 
-            <div className="flex items-center gap-3">
-              {user && (
-                <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface-100 dark:bg-surface-800">
-                  <div className="w-6 h-6 rounded-full bg-eccsa-500 flex items-center justify-center text-white text-xs font-medium">
-                    {user.nombre?.charAt(0).toUpperCase()}
-                  </div>
-                  <span className="text-sm font-medium text-surface-700 dark:text-surface-300">
-                    {user.nombre}
-                  </span>
-                </div>
-              )}
-              <button
-                onClick={handleLogout}
-                className="btn-ghost p-2 rounded-xl"
-                aria-label="Cerrar sesión"
-              >
-                <LogOut className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+      <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
         <AnimatePresence mode="wait">
           {view === 'main' && (
             <motion.section
               key="main"
-              initial={{ opacity: 0, y: 12 }}
+              initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -12 }}
-              className="mb-8"
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2 }}
               aria-label="Acciones principales"
             >
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-2xl mx-auto">
-                <motion.button
+              <FirstRunNote />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <button
                   onClick={handleOpenCamera}
-                  disabled={loading}
-                  whileHover={{ scale: 1.02, y: -2 }}
-                  whileTap={{ scale: 0.98 }}
-                  className="group relative h-40 sm:h-48 rounded-2xl overflow-hidden bg-gradient-to-br from-eccsa-500 to-eccsa-700 text-white font-semibold text-lg flex flex-col items-center justify-center p-6 border border-eccsa-500/20"
-                  style={{ boxShadow: '0 10px 40px -10px rgba(14, 165, 233, 0.4)' }}
+                  disabled={cameraStarting}
+                  className="group card p-6 text-left transition-shadow duration-150 hover:shadow-md focus-visible:ring-2 focus-visible:ring-teal-500 disabled:opacity-60"
                 >
-                  <Camera className="w-10 h-10 mb-2 opacity-90" />
-                  <span className="text-xl font-semibold">Tomar foto</span>
-                  <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
-                    <span className="px-2 py-1 text-xs bg-white/20 backdrop-blur rounded-full">Cámara trasera</span>
-                    <span className="px-2 py-1 text-xs bg-white/20 backdrop-blur rounded-full">Efectos WebGL</span>
+                  <div className="flex items-center gap-3 mb-3">
+                    <span className="flex h-11 w-11 items-center justify-center rounded-control bg-teal-100 text-teal-700">
+                      <Camera className="w-5 h-5" />
+                    </span>
+                    <span className="font-display text-xl text-ink-900">Tomar foto</span>
                   </div>
-                </motion.button>
+                  <p className="btn-hint">
+                    Abre la cámara y sube la foto al instante. No se guarda en tu teléfono.
+                  </p>
+                </button>
 
-                <motion.button
-                  onClick={() => { setView('gallery'); loadPhotos() }}
-                  disabled={loading}
-                  whileHover={{ scale: 1.02, y: -2 }}
-                  whileTap={{ scale: 0.98 }}
-                  className="group relative h-40 sm:h-48 rounded-2xl overflow-hidden bg-gradient-to-br from-purple-500 to-purple-700 text-white font-semibold text-lg flex flex-col items-center justify-center p-6 border border-purple-500/20"
-                  style={{ boxShadow: '0 10px 40px -10px rgba(168, 85, 247, 0.4)' }}
-                >
-                  <Sparkles className="w-10 h-10 mb-2 opacity-90" />
-                  <span className="text-xl font-semibold">Galería (hoy)</span>
-                  <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
-                    <span className="px-2 py-1 text-xs bg-white/20 backdrop-blur rounded-full">Fotos de hoy</span>
-                    <span className="px-2 py-1 text-xs bg-white/20 backdrop-blur rounded-full">Animaciones</span>
-                  </div>
-                </motion.button>
-              </div>
-
-              <div className="mt-4 flex justify-center">
                 <button
                   onClick={() => { setView('gallery'); loadPhotos() }}
-                  className="inline-flex items-center gap-2 text-sm text-surface-500 hover:text-eccsa-500 transition-colors"
+                  disabled={loading}
+                  className="group card p-6 text-left transition-shadow duration-150 hover:shadow-md focus-visible:ring-2 focus-visible:ring-teal-500 disabled:opacity-60"
                 >
-                  <Images className="w-4 h-4" />
-                  Ver fotos de hoy
+                  <div className="flex items-center gap-3 mb-3">
+                    <span className="flex h-11 w-11 items-center justify-center rounded-control bg-paper-200 text-ink-700">
+                      <Images className="w-5 h-5" />
+                    </span>
+                    <span className="font-display text-xl text-ink-900">Galería de hoy</span>
+                  </div>
+                  <p className="btn-hint">
+                    Mira las fotos que el equipo subió hoy.
+                  </p>
                 </button>
               </div>
+
+              {cameraStatus === 'starting' && (
+                <div className="mt-6 flex items-center gap-3 rounded-card border border-ink-200 bg-paper-100 px-4 py-3 text-sm text-ink-600">
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  Activando la cámara…
+                </div>
+              )}
+
+              {cameraStatus === 'error' && (
+                <div className="mt-6 rounded-card border border-rojo-300 bg-rojo-50 px-4 py-4">
+                  <p className="text-sm font-medium text-rojo-600">{cameraError || 'No se pudo abrir la cámara.'}</p>
+                  <div className="mt-3 flex gap-2">
+                    <button onClick={handleOpenCamera} className="btn-secondary text-sm">
+                      Reintentar
+                    </button>
+                    <button onClick={() => setCameraStatus('idle')} className="btn-ghost text-sm">
+                      Cerrar
+                    </button>
+                  </div>
+                </div>
+              )}
             </motion.section>
           )}
 
           {view === 'gallery' && (
             <motion.section
               key="gallery"
-              initial={{ opacity: 0, y: 12 }}
+              initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -12 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2 }}
             >
               <Gallery
                 photos={photos}
@@ -229,21 +217,18 @@ function App() {
         </AnimatePresence>
       </main>
 
-      <AnimatePresence>
-        {cameraActive && (
-          <CameraView
-            key="camera"
-            videoRef={videoRef}
-            stream={stream}
-            facingMode={facingMode}
-            onCapture={handleCapture}
-            onClose={handleCloseCamera}
-            onSwitchCamera={() => setFacingMode(facingMode === 'environment' ? 'user' : 'environment')}
-            showEffects={showEffects}
-            onToggleEffects={() => setShowEffects((value) => !value)}
-          />
-        )}
-      </AnimatePresence>
+      {cameraActive && (
+        <CameraView
+          videoRef={videoRef}
+          stream={stream}
+          facingMode={facingMode}
+          onCapture={handleCapture}
+          onClose={handleCloseCamera}
+          onSwitchCamera={handleSwitchCamera}
+          showEffects={showEffects}
+          onToggleEffects={() => setShowEffects((value) => !value)}
+        />
+      )}
     </div>
   )
 }

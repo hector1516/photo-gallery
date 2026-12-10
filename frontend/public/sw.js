@@ -1,5 +1,5 @@
 // Service Worker for photo-gallery PWA
-const CACHE_NAME = 'photo-gallery-v1'
+const CACHE_NAME = 'photo-gallery-v2'
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
