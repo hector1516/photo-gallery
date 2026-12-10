@@ -13,14 +13,14 @@ from typing import Optional
 
 import boto3
 import pymssql
-from fastapi import FastAPI, HTTPException, Depends, UploadFile, File, Form, Query
+from fastapi import FastAPI, HTTPException, Depends, UploadFile, File, Form, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .db import get_connection
-from .r2 import get_r2_client, R2_BUCKET, R2_ENDPOINT
+from .r2 import get_r2_client, photo_url, R2_BUCKET
 from .models import LoginRequest
 from . import webauthn
 
@@ -48,6 +48,24 @@ app.add_middleware(
 # ---------------------------------------------------------------------------
 # Auth helpers
 # ---------------------------------------------------------------------------
+
+def get_token(
+    authorization: str | None = Header(None),
+    token: str | None = None,
+) -> str:
+    """Resuelve el token de auth.
+
+    Acepta `Authorization: Bearer <token>` (lo que manda el frontend) y, por
+    compatibilidad, el param de query/form `token`.
+    """
+    if authorization:
+        scheme, _, value = authorization.partition(" ")
+        if scheme.lower() == "bearer" and value.strip():
+            return value.strip()
+    if token:
+        return token
+    raise HTTPException(status_code=401, detail="Missing auth token")
+
 
 def get_current_user(token: str):
     """Valida token simple (email|timestamp) contra HUB_Users."""
@@ -117,7 +135,7 @@ def login(body: LoginRequest):
 @app.get("/api/photos")
 def list_photos(
     fecha: str = Query(None, description="Fecha YYYY-MM-DD"),
-    token: str = Query(..., description="Auth token"),
+    token: str = Depends(get_token),
 ):
     """Lista fotos, opcionalmente filtradas por fecha."""
     user = get_current_user(token)
@@ -141,7 +159,7 @@ def list_photos(
             photos.append({
                 "id": row[0],
                 "fecha": str(row[1]),
-                "url": f"{R2_ENDPOINT}/{R2_BUCKET}/{row[2]}",
+                "url": photo_url(row[2]),
                 "tamaño": row[3],
                 "mime_type": row[4],
                 "created_at": str(row[5]),
@@ -154,10 +172,11 @@ def list_photos(
 @app.post("/api/upload")
 async def upload_photo(
     file: UploadFile = File(...),
-    token: str = Form(...),
+    token: str | None = Form(None),
+    authorization: str | None = Header(None),
 ):
     """Sube una foto a R2 y registra metadata en SQL. Sin atribución de usuario."""
-    user = get_current_user(token)
+    user = get_current_user(get_token(authorization=authorization, token=token))
 
     if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="Solo se permiten imágenes")
@@ -199,13 +218,13 @@ async def upload_photo(
 
     return {
         "id": photo_id,
-        "url": f"{R2_ENDPOINT}/{R2_BUCKET}/{r2_key}",
+        "url": photo_url(r2_key),
         "fecha": fecha,
     }
 
 
 @app.delete("/api/photos/{photo_id}")
-def delete_photo(photo_id: int, token: str = Query(...)):
+def delete_photo(photo_id: int, token: str = Depends(get_token)):
     """Elimina una foto (requiere auth)."""
     user = get_current_user(token)
     try:
@@ -235,7 +254,7 @@ def delete_photo(photo_id: int, token: str = Query(...)):
 # WebAuthn endpoints
 # ---------------------------------------------------------------------------
 
-app.include_router(webauthn.router, prefix="/api", tags=["passkey"])
+app.include_router(webauthn.router, tags=["passkey"])
 
 # ---------------------------------------------------------------------------
 # Health

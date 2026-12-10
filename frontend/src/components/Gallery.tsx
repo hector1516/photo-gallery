@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Trash2, RefreshCw, Download, Maximize2, Info, Heart, Share2, Camera, X } from 'lucide-react'
 import { PhotoCard } from './PhotoCard'
+import { containerVariants, itemVariants } from '../utils/motion'
 
 interface GalleryProps {
   photos: any[]
@@ -379,40 +380,4 @@ export function Gallery({ photos, onDelete, loading, onRefresh, onBack, onCamera
   )
 }
 
-const containerVariants = {
-  hidden: { opacity: 0 },
-  visible: {
-    opacity: 1,
-    transition: {
-      staggerChildren: 0.05,
-      delayChildren: 0.1,
-    },
-  },
-  exit: {
-    opacity: 0,
-    transition: { duration: 0.2 },
-  },
-}
-
-const itemVariants = {
-  hidden: { opacity: 0, scale: 0.9, y: 20 },
-  visible: {
-    opacity: 1,
-    scale: 1,
-    y: 0,
-    transition: {
-      type: 'spring',
-      damping: 20,
-      stiffness: 300,
-    },
-  },
-  exit: {
-    opacity: 0,
-    scale: 0.9,
-    y: -20,
-    transition: { duration: 0.2 },
-  },
-}
-
-export { containerVariants, itemVariants }
 export default Gallery
