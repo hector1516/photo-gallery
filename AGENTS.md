@@ -212,8 +212,11 @@ Arcane Api: arc_b002bfa67ba9ad2ffeb7ceeccc3dbd2c1a00ad6eadf1530aaa4b5e257142f525
 ### 8.5 · SSH WebbApps (Debian)
 ```
 Host: 10.188.141.17
-User: eccsa / root
-Pass: (ver contras.txt)
+User: eccsa
+Pass: eyccazo1
+
+User: root
+Pass: eyccazo1
 ```
 
 ### 8.6 · SQL Server
