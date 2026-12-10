@@ -22,18 +22,18 @@ interface ParticleBurstProps {
   onComplete?: () => void
 }
 
+const defaultColors = [
+  '#0ea5e9', // eccsa-500
+  '#0284c7', // eccsa-600
+  '#0369a1', // eccsa-700
+  '#f0f9ff', // eccsa-50
+  '#ffffff',
+]
+
 export function ParticleBurst({ x, y, count = 30, colors, onComplete }: ParticleBurstProps) {
   const [particles, setParticles] = useState<Particle[]>([])
   const animationRef = useRef<number>()
   const containerRef = useRef<HTMLDivElement>(null)
-
-  const defaultColors = [
-    '#0ea5e9', // eccsa-500
-    '#0284c7', // eccsa-600
-    '#0369a1', // eccsa-700
-    '#f0f9ff', // eccsa-50
-    '#ffffff',
-  ]
 
   const particleColors = colors || defaultColors
 
@@ -64,14 +64,16 @@ export function ParticleBurst({ x, y, count = 30, colors, onComplete }: Particle
     let frame = 0
     const animate = () => {
       setParticles((prev) => {
-        const updated = prev.map((p) => ({
-          ...p,
-          x: p.x + p.vx,
-          y: p.y + p.vy,
-          vy: p.vy + 0.15, // Gravity
-          life: p.life - 1,
-          vx: p.vx * 0.99, // Air resistance
-        })).filter((p) => p.life > 0)
+        const updated = prev
+          .map((p) => ({
+            ...p,
+            x: p.x + p.vx,
+            y: p.y + p.vy,
+            vy: p.vy + 0.15, // Gravity
+            life: p.life - 1,
+            vx: p.vx * 0.99, // Air resistance
+          }))
+          .filter((p) => p.life > 0)
 
         if (updated.length === 0) {
           if (onComplete) onComplete()
@@ -82,16 +84,23 @@ export function ParticleBurst({ x, y, count = 30, colors, onComplete }: Particle
         return updated
       })
 
+      if (particles.length > 0) {
+        animationRef.current = requestAnimationFrame(animate)
+      }
+    }
+
     const animateLoop = () => {
       setParticles((prev) => {
-        const updated = prev.map((p) => ({
-          ...p,
-          x: p.x + p.vx,
-          y: p.y + p.vy,
-          vy: p.vy + 0.15,
-          life: p.life - 1,
-          vx: p.vx * 0.99,
-        }).filter((p) => p.life > 0)
+        const updated = prev
+          .map((p) => ({
+            ...p,
+            x: p.x + p.vx,
+            y: p.y + p.vy,
+            vy: p.vy + 0.15,
+            life: p.life - 1,
+            vx: p.vx * 0.99,
+          }))
+          .filter((p) => p.life > 0)
 
         if (updated.length === 0) {
           if (onComplete) onComplete()
@@ -140,7 +149,7 @@ export function ParticleBurst({ x, y, count = 30, colors, onComplete }: Particle
           exit={{ scale: 0, opacity: 0 }}
           transition={{ duration: 0.1 }}
         />
-      )}
+      ))}
     </div>
   )
 }

@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { motion } from 'framer-motion'
+import { AnimatePresence, motion } from 'framer-motion'
 
 interface RippleEffectProps {
   x: number
@@ -78,4 +78,3 @@ export function RippleEffect({ x, y, color = '#0ea5e9', size = 100, duration = 6
   )
 }
 
-import { AnimatePresence, motion } from 'framer-motion'

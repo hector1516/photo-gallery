@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { motion } from 'framer-motion'
+import { AnimatePresence, motion } from 'framer-motion'
 
 interface GlitchTransitionProps {
   children: React.ReactNode
@@ -20,7 +20,7 @@ export function GlitchTransition({
 }: GlitchTransitionProps) {
   const [glitching, setGlitching] = useState(false)
   const [glitchKey, setGlitchKey] = useState(0)
-  const timeoutRef = useRef<NodeJS.Timeout>()
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   useEffect(() => {
     if (trigger) {
@@ -113,4 +113,3 @@ export function GlitchTransition({
   )
 }
 
-import { AnimatePresence, motion } from 'framer-motion'

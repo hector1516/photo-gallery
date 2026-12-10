@@ -1,4 +1,4 @@
-'use client'
+﻿'use client'
 
 import { useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -98,7 +98,7 @@ export function PasskeyLogin({
                   loginMethod === 'passkey'
                     ? 'bg-purple-500 text-white shadow-lg shadow-purple-500/30'
                     : 'text-surface-500 hover:text-surface-700 dark:hover:text-surface-300'
-                }`}
+              }`}
               >
                 <FingerprintIcon className="w-5 h-5" />
                 <span>Passkey</span>
@@ -188,7 +188,6 @@ export function PasskeyLogin({
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
                 className="btn-primary w-full py-3.5 mt-2"
-                disabled={isLoading || !email || !password}
               >
                 {isLoading ? (
                   <>
@@ -242,7 +241,6 @@ export function PasskeyLogin({
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
                 className="btn-primary w-full py-4 bg-gradient-to-r from-purple-500 to-purple-700"
-                disabled={isLoading}
               >
                 {isLoading ? (
                   <>
@@ -289,8 +287,8 @@ export function PasskeyLogin({
             </div>
           </div>
         </motion.div>
-      </form>
     </motion.div>
+      </div>
   )
 }
 

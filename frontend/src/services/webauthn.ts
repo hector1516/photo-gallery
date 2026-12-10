@@ -1,9 +1,7 @@
 // WebAuthn service for passkey authentication
-import type {
-  PublicKeyCredentialCreationOptions,
-  PublicKeyCredentialRequestOptions,
-  PublicKeyCredential,
-} from '../hooks/useWebAuthn'
+type PublicKeyCredentialCreationOptions = globalThis.PublicKeyCredentialCreationOptions
+type PublicKeyCredentialRequestOptions = globalThis.PublicKeyCredentialRequestOptions
+type PublicKeyCredential = globalThis.PublicKeyCredential
 
 export class WebAuthnService {
   private baseUrl: string
@@ -60,7 +58,7 @@ export class WebAuthnService {
       allowCredentials: data.allowCredentials?.map((cred: any) => ({
         ...cred,
         id: this.base64UrlToBuffer(cred.id),
-      }),
+      })),
     }
   }
 
@@ -73,7 +71,8 @@ export class WebAuthnService {
   }
 
   async verifyAuthentication(credential: PublicKeyCredential): Promise<{ token: string; user: any }> {
-    const response = await fetch('/api/passkey/login/verify', {
+    const response = credential.response as AuthenticatorAssertionResponse
+    const body = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -81,24 +80,26 @@ export class WebAuthnService {
           id: credential.id,
           rawId: this.bufferToBase64Url(credential.rawId),
           response: {
-            clientDataJSON: this.bufferToBase64Url(credential.response.clientDataJSON),
-            authenticatorData: this.bufferToBase64Url(credential.response.authenticatorData),
-            signature: this.bufferToBase64Url(credential.response.signature),
-            userHandle: credential.response.userHandle
-              ? this.bufferToBase64Url(credential.response.userHandle)
+            clientDataJSON: this.bufferToBase64Url(response.clientDataJSON),
+            authenticatorData: this.bufferToBase64Url(response.authenticatorData),
+            signature: this.bufferToBase64Url(response.signature),
+            userHandle: response.userHandle
+              ? this.bufferToBase64Url(response.userHandle)
               : undefined,
           },
           type: credential.type,
         },
       })
-    })
+    }
 
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({ detail: 'Error verificando autenticación' }))
+    const verifyResponse = await fetch('/api/passkey/login/verify', body)
+
+    if (!verifyResponse.ok) {
+      const error = await verifyResponse.json().catch(() => ({ detail: 'Error verificando autenticación' }))
       throw new Error(error.detail || 'Error verificando autenticación')
     }
 
-    return response.json()
+    return verifyResponse.json()
   }
 
   private base64UrlToBuffer(base64Url: string): ArrayBuffer {

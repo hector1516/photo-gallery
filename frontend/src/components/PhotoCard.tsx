@@ -3,8 +3,8 @@
 import { useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Trash2, Download, Maximize2, Share2, Heart, Info, ExternalLink } from 'lucide-react'
-import { formatDate, formatSize } from '../../utils/format'
-import { itemVariants } from '../Gallery'
+import { formatDate, formatSize } from '../utils/format'
+import { itemVariants } from './Gallery'
 
 interface PhotoCardProps {
   photo: {
@@ -73,7 +73,7 @@ export function PhotoCard({
             >
               <div className="text-center p-4">
                 <svg className="w-12 h-12 mx-auto text-surface-400 mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" strokeWidth={1.5} />
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                 </svg>
                 <p className="text-sm text-surface-500 dark:text-surface-500">No se pudo cargar</p>
               </div>
@@ -168,34 +168,9 @@ export function PhotoCard({
         <div className="absolute top-3 left-3 glass-strong rounded-lg px-2 py-1 text-xs font-medium text-white/90">
           {formatDate(photo.fecha)}
         </div>
+      </div>
       </motion.article>
     )
-  )
 }
 
-// Framer Motion variants
-const itemVariants = {
-  hidden: { opacity: 0, scale: 0.9, y: 20 },
-  visible: {
-    opacity: 1,
-    scale: 1,
-    y: 0,
-    transition: {
-      type: 'spring',
-      damping: 20,
-      stiffness: 300,
-    },
-  },
-  exit: {
-    opacity: 0,
-    scale: 0.9,
-    y: -20,
-    transition: { duration: 0.2 },
-  },
-}
-
-function formatDate(dateStr: string): string {
-  const date = new Date(dateStr)
-  return date.toLocaleDateString('es-ES', {
-    day: '2-digit',
-  export default PhotoCard
+export default PhotoCard

@@ -1,14 +1,13 @@
 'use client'
 
-import { useRef, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
+import type { RefObject } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { X, RotateCcw, Camera, Sparkles, ChevronLeft, ChevronRight } from 'lucide-react'
+import { X, RotateCcw, Sparkles, ChevronLeft, ChevronRight } from 'lucide-react'
 import { ShaderCanvas } from './Effects/ShaderCanvas'
-import { useCamera } from '../hooks/useCamera'
 
 interface CameraViewProps {
-  videoRef: React.RefObject<HTMLVideoElement>
-  canvasRef: React.RefObject<HTMLCanvasElement>
+  videoRef: RefObject<HTMLVideoElement>
   stream: MediaStream | null
   facingMode: 'environment' | 'user'
   onCapture: () => Promise<void>
@@ -29,7 +28,6 @@ const filters = [
 
 export function CameraView({
   videoRef,
-  canvasRef,
   stream,
   facingMode,
   onCapture,
@@ -41,85 +39,38 @@ export function CameraView({
   const [flash, setFlash] = useState(false)
   const [countdown, setCountdown] = useState(0)
   const [filterIndex, setFilterIndex] = useState(0)
-
-  const { capturePhoto, switchCamera } = useCamera()
+  const [capturing, setCapturing] = useState(false)
 
   useEffect(() => {
-    if (stream && videoRef.current) {
+    if (!videoRef.current) return
+    if (stream) {
       videoRef.current.srcObject = stream
       videoRef.current.play().catch(console.error)
     }
-    return () => {
-      if (videoRef.current?.srcObject) {
-        const tracks = videoRef.current.srcObject.getTracks()
-        tracks.forEach(track => track.stop())
-      }
-    }
-  }, [stream])
+  }, [stream, videoRef])
 
   const handleCapture = async () => {
-    setCountdown(3)
-    const countdownInterval = setInterval(() => {
-      setCountdown(c => c - 1)
-    }, 1000)
+    if (capturing) return
+    setCapturing(true)
 
-    setTimeout(async () => {
-      clearInterval(countdownInterval)
-      setCountdown(0)
-      setFlash(true)
-      setTimeout(() => setFlash(false), 100)
-      await capturePhoto()
-    }, 3000)
-  }
-
-  const capturePhoto = async () => {
-    if (!videoRef.current || !canvasRef.current) return
-
-    const video = videoRef.current
-    const canvas = canvasRef.current
-    const ctx = canvas.getContext('2d')
-
-    if (!ctx) return
-
-    canvas.width = video.videoWidth
-    canvas.height = video.videoHeight
-
-    if (showEffects && filters[filterIndex].shader !== 'normal') {
-      // The ShaderCanvas will handle the filter
+    for (let remaining = 3; remaining > 0; remaining -= 1) {
+      setCountdown(remaining)
+      await new Promise((resolve) => setTimeout(resolve, 1000))
     }
+    setCountdown(0)
 
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+    setFlash(true)
+    setTimeout(() => setFlash(false), 120)
 
-    canvas.toBlob(async (blob) => {
-      if (!blob) return
-
-      const formData = new FormData()
-      formData.append('file', blob!, 'photo.jpg')
-      const token = localStorage.getItem('photo-gallery-token')
-      formData.append('token', localStorage.getItem('photo-gallery-token') || '')
-
-      try {
-        const response = await fetch('/api/upload', {
-          method: 'POST',
-          body: formData,
-        })
-
-        if (response.ok) {
-          console.log('Photo uploaded successfully')
-        }
-      } catch (error) {
-        console.error('Upload failed:', error)
-      }
-    }, 'image/jpeg', 0.85)
+    try {
+      await onCapture()
+    } finally {
+      setCapturing(false)
+    }
   }
 
-  const nextFilter = () => {
-    setFilterIndex(i => (i + 1) % filters.length)
-  }
-
-  const prevFilter = () => {
-    setFilterIndex(i => (i - 1 + filters.length) % filters.length)
-  }
+  const nextFilter = () => setFilterIndex((i) => (i + 1) % filters.length)
+  const prevFilter = () => setFilterIndex((i) => (i - 1 + filters.length) % filters.length)
 
   return (
     <motion.div
@@ -130,7 +81,6 @@ export function CameraView({
       role="dialog"
       aria-modal="true"
     >
-      {/* Flash overlay */}
       <AnimatePresence>
         {flash && (
           <motion.div
@@ -143,9 +93,7 @@ export function CameraView({
         )}
       </AnimatePresence>
 
-      {/* Camera preview with effects */}
       <div className="relative w-full h-full flex items-center justify-center">
-        {/* Shader canvas for WebGL effects */}
         {showEffects && (
           <ShaderCanvas
             videoRef={videoRef}
@@ -154,36 +102,15 @@ export function CameraView({
           />
         )}
 
-        {/* Video preview */}
         <video
           ref={videoRef}
-          className={`w-full h-full object-cover ${showEffects ? 'opacity-0' : ''}`}
+          className={`w-full h-full object-cover ${showEffects ? 'opacity-0' : ''} ${facingMode === 'user' ? 'scale-x-[-1]' : ''}`}
           autoPlay
           playsInline
           muted
         />
-
-        {/* Canvas for capture */}
-        <canvas
-          ref={canvasRef}
-          className="absolute inset-0 w-full h-full opacity-0 pointer-events-none"
-        />
       </div>
 
-      {/* Flash overlay */}
-      <AnimatePresence>
-        {flash && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.05 }}
-            className="fixed inset-0 bg-white z-40 pointer-events-none"
-          />
-        )}
-      </AnimatePresence>
-
-      {/* Top bar */}
       <div className="absolute top-4 left-4 right-4 z-20 flex justify-between items-start p-4">
         <motion.button
           onClick={onClose}
@@ -220,7 +147,6 @@ export function CameraView({
         </div>
       </div>
 
-      {/* Filter carousel */}
       {showEffects && (
         <motion.div
           initial={{ opacity: 0, y: 20 }}
@@ -228,7 +154,7 @@ export function CameraView({
           exit={{ opacity: 0, y: -20 }}
           className="absolute bottom-32 left-1/2 -translate-x-1/2 z-20"
         >
-          <div className="flex gap-2 p-2 glass-strong rounded-2xl px-4 py-2 shadow-2xl">
+          <div className="flex gap-2 glass-strong rounded-2xl px-4 py-2 shadow-2xl">
             {filters.map((filter, index) => (
               <motion.button
                 key={filter.name}
@@ -240,9 +166,6 @@ export function CameraView({
                     ? 'bg-eccsa-500 text-white shadow-lg shadow-eccsa-500/40'
                     : 'text-white/90 hover:bg-white/10'
                 }`}
-                style={{
-                  backgroundImage: `linear-gradient(135deg, ${index === filterIndex ? '#0ea5e9' : 'transparent'}, ${index === filterIndex ? '#0284c7' : 'transparent'})`
-                }}
               >
                 {filter.name}
               </motion.button>
@@ -251,15 +174,13 @@ export function CameraView({
         </motion.div>
       )}
 
-      {/* Bottom capture button */}
       <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-20 flex items-center gap-4">
         <motion.button
           onClick={prevFilter}
           disabled={!showEffects}
           whileHover={{ scale: 1.1 }}
           whileTap={{ scale: 0.9 }}
-          className="glass-strong rounded-full p-4"
-          disabled={!showEffects}
+          className="glass-strong rounded-full p-4 disabled:opacity-40"
           aria-label="Filtro anterior"
         >
           <ChevronLeft className="w-7 h-7 text-white" />
@@ -267,9 +188,10 @@ export function CameraView({
 
         <motion.button
           onClick={handleCapture}
+          disabled={capturing}
           whileHover={{ scale: 1.05 }}
           whileTap={{ scale: 0.92 }}
-          className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-white/90 backdrop-blur-xl border-4 border-white/30 flex items-center justify-center shadow-2xl shadow-black/20"
+          className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-white/90 backdrop-blur-xl border-4 border-white/30 flex items-center justify-center shadow-2xl shadow-black/20 disabled:opacity-60"
           aria-label="Capturar foto"
         >
           <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-gradient-to-br from-eccsa-500 to-eccsa-700 animate-pulse-soft" />
@@ -281,15 +203,13 @@ export function CameraView({
           disabled={!showEffects}
           whileHover={{ scale: 1.1 }}
           whileTap={{ scale: 0.9 }}
-          className="glass-strong rounded-full p-4"
-          disabled={!showEffects}
+          className="glass-strong rounded-full p-4 disabled:opacity-40"
           aria-label="Siguiente filtro"
         >
           <ChevronRight className="w-7 h-7 text-white" />
         </motion.button>
       </div>
 
-      {/* Filter indicator */}
       {showEffects && (
         <motion.div
           initial={{ opacity: 0, y: 10 }}
@@ -301,7 +221,6 @@ export function CameraView({
         </motion.div>
       )}
 
-      {/* Countdown overlay */}
       <AnimatePresence>
         {countdown > 0 && (
           <motion.div
