@@ -4,6 +4,7 @@ import { useRef, useEffect, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { X, RotateCcw, Camera, Sparkles, ChevronLeft, ChevronRight } from 'lucide-react'
 import { ShaderCanvas } from './Effects/ShaderCanvas'
+import { useCamera } from '../hooks/useCamera'
 
 interface CameraViewProps {
   videoRef: React.RefObject<HTMLVideoElement>
@@ -16,6 +17,15 @@ interface CameraViewProps {
   showEffects: boolean
   onToggleEffects: () => void
 }
+
+const filters = [
+  { name: 'Normal', shader: 'normal' },
+  { name: 'Vintage', shader: 'vintage' },
+  { name: 'B&W', shader: 'bw' },
+  { name: 'Glitch', shader: 'glitch' },
+  { name: 'Thermal', shader: 'thermal' },
+  { name: 'Cyberpunk', shader: 'cyberpunk' },
+]
 
 export function CameraView({
   videoRef,
@@ -32,14 +42,7 @@ export function CameraView({
   const [countdown, setCountdown] = useState(0)
   const [filterIndex, setFilterIndex] = useState(0)
 
-  const filters = [
-    { name: 'Normal', shader: 'normal' },
-    { name: 'Vintage', shader: 'vintage' },
-    { name: 'B&W', shader: 'bw' },
-    { name: 'Glitch', shader: 'glitch' },
-    { name: 'Thermal', shader: 'thermal' },
-    { name: 'Cyberpunk', shader: 'cyberpunk' },
-  ]
+  const { capturePhoto, switchCamera } = useCamera()
 
   useEffect(() => {
     if (stream && videoRef.current) {
@@ -81,15 +84,12 @@ export function CameraView({
     canvas.width = video.videoWidth
     canvas.height = video.videoHeight
 
-    // Apply current filter if using ShaderCanvas
     if (showEffects && filters[filterIndex].shader !== 'normal') {
       // The ShaderCanvas will handle the filter
-      // We just need to draw the video frame
     }
 
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
 
-    // Convert to blob and upload
     canvas.toBlob(async (blob) => {
       if (!blob) return
 
@@ -105,20 +105,12 @@ export function CameraView({
         })
 
         if (response.ok) {
-          // Success - could trigger a toast notification here
           console.log('Photo uploaded successfully')
         }
       } catch (error) {
         console.error('Upload failed:', error)
       }
     }, 'image/jpeg', 0.85)
-  }
-
-  const switchCamera = () => {
-    // Switch between front/back camera
-    const newMode = facingMode === 'environment' ? 'user' : 'environment'
-    // This would need to restart the stream with new facingMode
-    console.log('Switch camera to:', newMode)
   }
 
   const nextFilter = () => {

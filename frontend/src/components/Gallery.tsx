@@ -2,9 +2,10 @@
 
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Trash2, RefreshCw, Download, Maximize2, Info, Heart, Share2 } from 'lucide-react'
+import { Trash2, RefreshCw, Download, Maximize2, Info, Heart, Share2, Camera } from 'lucide-react'
 import { PhotoCard } from './PhotoCard'
 import { api } from '../services/api'
+import { formatDate, formatSize } from '../../utils/format'
 
 interface GalleryProps {
   photos: any[]
@@ -331,7 +332,7 @@ export function Gallery({ photos, onDelete, loading, onRefresh }: GalleryProps) 
                 >
                   <p className="font-medium">{formatDate(expandedPhoto.fecha)}</p>
                   <p className="text-xs mt-1">
-                    {expandedPhoto.tamaño ? `${(expandedPhoto.tamaño / 1024).toFixed(1)} KB` : ''}
+                    {expandedPhoto.tamaño ? formatSize(expandedPhoto.tamaño) : ''}
                     {expandedPhoto.mime_type && ` · ${expandedPhoto.mime_type}`}
                   </p>
                 </motion.div>
@@ -380,4 +381,5 @@ const itemVariants = {
   },
 }
 
+export { containerVariants, itemVariants }
 export default Gallery

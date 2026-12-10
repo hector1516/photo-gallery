@@ -1,10 +1,11 @@
 """Pydantic models para photo-gallery."""
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr
 from typing import Optional
+from datetime import datetime
 
 
 class LoginRequest(BaseModel):
-    email: str
+    email: EmailStr
     password: str
 
 
@@ -15,3 +16,37 @@ class PhotoOut(BaseModel):
     tamaño: int
     mime_type: str
     created_at: str
+
+    class Config:
+        from_attributes = True
+
+
+class PhotoUploadResponse(BaseModel):
+    id: int
+    url: str
+    fecha: str
+
+
+class PasskeyLoginStart(BaseModel):
+    email: EmailStr
+
+
+class PasskeyLoginFinish(BaseModel):
+    email: EmailStr
+    credential: dict
+
+
+class PasskeyRegisterStart(BaseModel):
+    email: EmailStr
+    username: str
+    display_name: str
+
+
+class PasskeyRegisterFinish(BaseModel):
+    email: EmailStr
+    credential: dict
+
+
+class HealthResponse(BaseModel):
+    status: str
+    app: str

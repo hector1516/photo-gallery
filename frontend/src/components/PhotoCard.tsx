@@ -3,7 +3,8 @@
 import { useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Trash2, Download, Maximize2, Share2, Heart, Info, ExternalLink } from 'lucide-react'
-import { formatDate, formatSize } from '../utils/format'
+import { formatDate, formatSize } from '../../utils/format'
+import { itemVariants } from '../Gallery'
 
 interface PhotoCardProps {
   photo: {
