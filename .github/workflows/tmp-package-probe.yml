@@ -1,0 +1,46 @@
+name: TEMP probe package visibility
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  administration: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe package APIs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          echo "=== token prefix: ${GITHUB_TOKEN:0:7} ==="
+          for path in \
+            "/user/packages/container/photo-gallery" \
+            "/users/hector1516/packages/container/photo-gallery" \
+            "/orgs/hector1516/packages/container/photo-gallery" \
+            "/repos/hector1516/photo-gallery/packages/container/photo-gallery" \
+          ; do
+            echo "--- GET $path"
+            curl -sS -o /tmp/out -w 'http=%{http_code}\n' \
+              -H "Authorization: Bearer $GITHUB_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com$path"
+            head -c 400 /tmp/out; echo
+          done
+          echo "=== PATCH visibility=public ==="
+          for path in \
+            "/user/packages/container/photo-gallery" \
+            "/users/hector1516/packages/container/photo-gallery" \
+          ; do
+            echo "--- PATCH $path"
+            curl -sS -o /tmp/out2 -w 'http=%{http_code}\n' -X PATCH \
+              -H "Authorization: Bearer $GITHUB_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -d '{"visibility":"public"}' \
+              "https://api.github.com$path"
+            head -c 400 /tmp/out2; echo
+          done
