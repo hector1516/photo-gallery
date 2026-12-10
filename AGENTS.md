@@ -201,11 +201,38 @@ SQL Server  10.188.141.15  (ECCSA_Admon)
 API Token: cfat_yiPIdwTVVxiy2k5vdFgJviwt6gVD1xGiqr02vlu4417bc677
 Account ID: 84ec9dbdadf08ff9de06c52939172ba4
 R2 Endpoint: https://84ec9dbdadf08ff9de06c52939172ba4.r2.cloudflarestorage.com
+R2 Access Key ID / Secret Access Key: (ver contras.txt)
 ```
 
 ### 8.4 · Arcane API
 ```
 Arcane Api: arc_b002bfa67ba9ad2ffeb7ceeccc3dbd2c1a00ad6eadf1530aaa4b5e257142f525
+```
+
+### 8.5 · SSH WebbApps (Debian)
+```
+Host: 10.188.141.17
+User: eccsa / root
+Pass: (ver contras.txt)
+```
+
+### 8.6 · SQL Server
+```
+Host: 10.188.141.15
+Database: ECCSA_Admon
+User: sa
+Pass: (ver .env.global de Arcane → HUB_DB_PASSWORD)
+```
+La contraseña llega al contenedor como variable de entorno `HUB_DB_PASSWORD`
+(el backend lee `HUB_DB_*`, igual que Admon y Field, y falla al arrancar si
+falta). No hay que declararla en el compose del proyecto.
+
+### 8.7 · SQL Server (Hussmann BulkTank)
+```
+Host: 10.188.141.15 (o WIN7_VSC2017\SQLEXPRESS local)
+Database: BulkTank
+User: sa
+Pass: (ver contras.txt)
 ```
 
 Todo en archivos locales. **Nunca** en un commit.
@@ -224,11 +251,44 @@ Todo en archivos locales. **Nunca** en un commit.
 
 ## 10 · Pendientes
 
-- [ ] Crear proyecto en GitHub (`hector1516/photo-gallery`)
-- [ ] Crear tabla `fotos_galeria` en SQL Server
-- [ ] Crear bucket R2 `eccsa-photo-gallery`
-- [ ] Configurar Cloudflare tunnel para nuevo dominio
-- [ ] Deploy en Arcane
+- [x] Crear proyecto en GitHub (`hector1516/photo-gallery`)
+- [x] Crear tabla `fotos_galeria` en SQL Server
+- [x] Crear bucket R2 `eccsa-photo-gallery`
+- [x] Configurar Cloudflare tunnel para nuevo dominio
+- [x] Deploy en Arcane — contenedor `photo-gallery`, `8106→8000`, `healthy`
+- [ ] **PAT de GitHub con `Packages: Read` en `photo-gallery`** (§11) — sin esto
+      el server no puede volver a hacer pull de la imagen
 - [ ] Probar login passkey desde móvil
 - [ ] Probar captura y auto-upload
 - [ ] Probar galería del día actual
+
+## 11 · ghcr: el server no tiene credencial válida
+
+**Estado (2026-12-10):** la app está arriba y `healthy`, pero la imagen entró
+al server con `docker load` (artefacto de CI), no con un pull normal.
+
+**Causa verificada:**
+
+- El PAT de `contras.txt` (`github_pat_...`, fine-grained) **sí** lee los 6
+  paquetes viejos de ghcr, pero **no** `hector1516/photo-gallery`: le falta
+  `Packages: Read` en ese repo dentro de su selección.
+- El token del daemon en `/root/.docker/config.json` está **muerto para
+  todos** los paquetes (`denied: denied`). Hoy el server no puede hacer pull
+  de ninguna imagen de ghcr, tampoco de las otras 6 apps.
+
+**Arreglo (una vez, en la UI de GitHub):** en el PAT fine-grained, agregar
+`hector1516/photo-gallery` a *Repository access* con *Packages: Read* (o
+cambiar a *All repositories*). Después:
+
+```bash
+ssh root@10.188.141.17
+sudo docker login ghcr.io -u hector1516 -p <PAT>   # actualiza /root/.docker/config.json
+```
+
+y en Arcane: Projects → photo-gallery → Updates → Update.
+
+**Efecto secundario del workaround:** una imagen cargada a mano no tiene
+`RepoDigest`, así que Arcane la clasifica como *local build* y **no marca
+actualizaciones** hasta que haya un pull normal.
+
+Detalle completo en `ReglasUpdatePhotoGallery.md` §4.5.

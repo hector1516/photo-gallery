@@ -89,44 +89,102 @@ usuario sirve en las tres apps. No crear `dbo.Passkeys`.
 
 ### 4.4 · Arcane
 
-- Crear proyecto `photo-gallery` en Arcane
+- Proyecto `photo-gallery` (id `79176da3-b7e0-41c6-8732-1ea0754d336e`, dirName
+  `photo-gallery`), en el agente `0`.
 - Compose con imagen `ghcr.io/hector1516/photo-gallery:latest`
-- Puerto: `8106:8000`
-- Variables de entorno del §4.1
+- Puerto: `8106:8000`, red `hub_default`
+- Variables de entorno del §4.1. Las `HUB_DB_*` y `TZ` salen del `.env.global`
+  de Arcane; las `R2_*` van literales en el compose (el `.env.global` no
+  acepta keys nuevas: hay que editarlo con permisos de root).
+- **Healthcheck**: la imagen es `python:3.11-slim`, **no trae `curl`**. Usar
+  python, como `colaboradores`:
+
+  ```yaml
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - >-
+        python3 -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=5).read()" 2>/dev/null || exit 1
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 20s
+  ```
+
+  Con `curl` el contenedor arranca pero queda `unhealthy` y Arcane marca el
+  deploy como fallido.
+
+### 4.5 · ghcr: el server no tiene credencial válida (pendiente)
+
+**Síntoma:** `docker pull` de cualquier paquete de `ghcr.io` falla con
+`unauthorized` / `denied: denied`, y el deploy de Arcane responde
+`failed to prepare project images for deploy: ... unauthorized`.
+
+**Causa (verificada 2026-12-10):**
+
+- El PAT de `contras.txt` (`github_pat_...`, fine-grained) **sí** puede leer
+  los 6 paquetes viejos (`admon`, `field`, `workersadmon`, `dashboard`,
+  `colaboradores`, `mailbox`) pero **no** `hector1516/photo-gallery`: le falta
+  `Packages: Read` en ese repo dentro de su selección.
+- El token que el daemon tenía en `/root/.docker/config.json` está **muerto
+  para todos** los paquetes. O sea: hoy el server no puede hacer pull de
+  ninguna imagen de ghcr, tampoco de las otras 6 apps.
+
+**Arreglo (una vez, en la UI de GitHub):** en el PAT fine-grained, agregar
+`hector1516/photo-gallery` a *Repository access* con permiso *Packages: Read*
+(o cambiar a *All repositories*). Después:
+
+```bash
+ssh root@10.188.141.17
+sudo docker login ghcr.io -u hector1516 -p <PAT>   # actualiza /root/.docker/config.json
+```
+
+y en Arcane: Projects → photo-gallery → Updates → Update.
+
+**Workaround usado mientras tanto (2026-12-10):** la imagen se subió al
+server como artefacto de CI y se cargó con `docker load`, y Arcane la levantó
+con `action=up`. El build siguió en `ubuntu-latest`; lo que se saltó fue el
+pull. Efecto secundario: una imagen cargada a mano no tiene `RepoDigest`, así
+que Arcane la clasifica como *local build* y **no marca actualizaciones**
+hasta que haya un pull normal.
 
 ## 5 · Pendientes (React + Effects)
 
 ### Infraestructura base
-- [ ] Crear proyecto en GitHub (`hector1516/photo-gallery`) — **privado**
-- [ ] Crear tabla `fotos_galeria` en SQL Server (10.188.141.15)
-- [ ] Crear bucket R2 `eccsa-photo-gallery` + CORS config
-- [ ] Configurar Cloudflare Tunnel → `photos.ecc-sa.com.mx` → `localhost:8000`
-- [ ] Deploy en Arcane (puerto 8106 → 8000)
+- [x] Crear proyecto en GitHub (`hector1516/photo-gallery`) — **privado**
+- [x] Crear tabla `fotos_galeria` en SQL Server (10.188.141.15)
+- [x] Crear bucket R2 `eccsa-photo-gallery` + CORS config
+- [x] Configurar Cloudflare Tunnel → `photos.ecc-sa.com.mx` → `localhost:8106`
+- [x] Deploy en Arcane (puerto 8106 → 8000) — `healthy`, `/health` 200
+- [ ] **PAT de GitHub con `Packages: Read` en `photo-gallery`** (§4.5)
 
 ### Backend (FastAPI)
-- [ ] Implementar endpoints WebAuthn: `/api/passkey/login/options`, `/api/passkey/login/verify`
-- [ ] Endpoint `/api/auth/login` (email+password)
-- [ ] Endpoint `/api/photos` (GET con fecha, DELETE)
-- [ ] Endpoint `/api/upload` (multipart, max 5MB, sin autor)
-- [ ] Health check `/health`
+- [x] Implementar endpoints WebAuthn: `/api/passkey/login/options`, `/api/passkey/login/verify`
+- [x] Endpoint `/api/auth/login` (email+password)
+- [x] Endpoint `/api/photos` (GET con fecha, DELETE)
+- [x] Endpoint `/api/upload` (multipart, max 5MB, sin autor)
+- [x] Health check `/health`
 
 ### Frontend (React 18 + Vite + Tailwind + Framer Motion + Three.js)
-- [ ] `package.json` + `tsconfig.json` + `tailwind.config.js` + `vite.config.ts`
-- [ ] `App.tsx` + `main.tsx` + `App.css` / `globals.css` + `effects.css`
-- [ ] **Componentes core**: `App.tsx`, `CameraView.tsx`, `Gallery.tsx`, `PhotoCard.tsx`, `PasskeyLogin.tsx`
-- [ ] **Efectos WebGL/Canvas**: `ShaderCanvas.tsx`, `ParticleBurst.tsx`, `RippleEffect.tsx`, `GlitchTransition.tsx`
-- [ ] **Animaciones**: `Gallery.tsx` con Framer Motion (layout, stagger, drag), `PhotoCard` zoom/hover
-- [ ] **Cámara + efectos**: `CameraView.tsx` + `ShaderCanvas.tsx` (filtros WebGL en tiempo real)
-- [ ] **WebAuthn**: `PasskeyLogin.tsx` + `useWebAuthn.ts` hook
-- [ ] **Hooks**: `useCamera.ts`, `useWebAuthn.ts`, `useGestures.ts`
-- [ ] **Servicios**: `api.ts`, `r2.ts`, `webauthn.ts`
-- [ ] **Store**: `useStore.ts` (Zustand)
-- [ ] **PWA**: `manifest.json`, `sw.js` (workbox), iconos (192, 512, maskable)
-- [ ] **Tailwind + PostCSS** configurado
+- [x] `package.json` + `tsconfig.json` + `tailwind.config.js` + `vite.config.ts`
+- [x] `App.tsx` + `main.tsx` + `App.css` / `globals.css` + `effects.css`
+- [x] **Componentes core**: `App.tsx`, `CameraView.tsx`, `Gallery.tsx`, `PhotoCard.tsx`, `PasskeyLogin.tsx`
+- [x] **Efectos WebGL/Canvas**: `ShaderCanvas.tsx`, `ParticleBurst.tsx`, `RippleEffect.tsx`, `GlitchTransition.tsx`
+- [x] **Animaciones**: `Gallery.tsx` con Framer Motion (layout, stagger, drag), `PhotoCard` zoom/hover
+- [x] **Cámara + efectos**: `CameraView.tsx` + `ShaderCanvas.tsx` (filtros WebGL en tiempo real)
+- [x] **WebAuthn**: `PasskeyLogin.tsx` + `useWebAuthn.ts` hook
+- [x] **Hooks**: `useCamera.ts`, `useWebAuthn.ts`, `useGestures.ts`
+- [x] **Servicios**: `api.ts`, `r2.ts`, `webauthn.ts`
+- [x] **Store**: `useStore.ts` (Zustand)
+- [x] **PWA**: `manifest.json`, `sw.js` (workbox), iconos (192, 512, maskable)
+- [x] **Tailwind + PostCSS** configurado
 
 ### Testing & Deploy
-- [ ] Probar login passkey desde móvil (iOS Safari / Android Chrome)
+- [ ] Probar login passkey desde móvil (iOS Safari / Android Chrome) — la
+      misma passkey de Admon ya se sirve en `allowCredentials` con
+      `rpId: ecc-sa.com.mx` (verificado por API)
 - [ ] Probar captura + efectos WebGL + auto-upload a R2
 - [ ] Probar galería del día actual con animaciones Framer Motion
 - [ ] Verificar PWA installable + offline (sw.js cache)
-- [ ] Push a main → CI verde → Arcane Update → health check
+- [x] Push to main → CI verde → Arcane Update → health check
+- [ ] CORS de R2 (no bloquea: las fotos usan URLs presigned)
