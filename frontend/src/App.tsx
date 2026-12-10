@@ -54,9 +54,9 @@ function App() {
 
   const handlePasskeyLogin = async () => {
     try {
-      const options = await webauthn.getAuthenticationOptions()
+      const { options, state } = await webauthn.getAuthenticationOptions()
       const credential = await webauthn.authenticate(options)
-      const data = await webauthn.verifyAuthentication(credential)
+      const data = await webauthn.verifyAuthentication(credential, state)
       api.setToken(data.token)
       setToken(data.token)
       setUser(data.user)

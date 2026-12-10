@@ -47,11 +47,14 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8106/health
 
 ### 4.1 · Variables de entorno (Docker)
 
+Las de SQL heredan del `.env.global` de Arcane (`HUB_DB_*`); las de R2 hay que
+declararlas en el compose del proyecto.
+
 ```
-SQL_SERVER=10.188.141.15
-SQL_DATABASE=ECCSA_Admon
-SQL_USER=sa
-SQL_PASSWORD=<password>
+HUB_DB_SERVER=10.188.141.15
+HUB_DB_DATABASE=ECCSA_Admon
+HUB_DB_USER=sa
+HUB_DB_PASSWORD=<password>
 R2_ENDPOINT=https://84ec9dbdadf08ff9de06c52939172ba4.r2.cloudflarestorage.com
 R2_ACCESS_KEY=<access_key>
 R2_SECRET_KEY=<secret_key>
@@ -60,7 +63,7 @@ R2_BUCKET=eccsa-photo-gallery
 
 ### 4.2 · SQL Server
 
-Crear la tabla `fotos_galeria`:
+Tabla `fotos_galeria` (DDL idempotente en `backend/sql/fotos_galeria.sql`):
 
 ```sql
 CREATE TABLE fotos_galeria (
@@ -73,6 +76,10 @@ CREATE TABLE fotos_galeria (
 );
 CREATE INDEX IX_fotos_galeria_fecha ON fotos_galeria(fecha DESC);
 ```
+
+**Las passkeys NO tienen tabla propia.** Se usa la compartida `HUB_Passkeys`
+(la de Admon y Field), con `RpId = 'ecc-sa.com.mx'`: la misma passkey del
+usuario sirve en las tres apps. No crear `dbo.Passkeys`.
 
 ### 4.3 · Cloudflare
 

@@ -1,7 +1,16 @@
 // WebAuthn service for passkey authentication
+//
+// Las passkeys son las de Admon/Field (tabla compartida HUB_Passkeys, rpId
+// raíz `ecc-sa.com.mx`). El backend responde `{ options, state }`: el `state`
+// es el challenge firmado (JWT) y debe volver en la verificación.
 type PublicKeyCredentialCreationOptions = globalThis.PublicKeyCredentialCreationOptions
 type PublicKeyCredentialRequestOptions = globalThis.PublicKeyCredentialRequestOptions
 type PublicKeyCredential = globalThis.PublicKeyCredential
+
+interface PasskeyOptions<T> {
+  options: T
+  state: string
+}
 
 export class WebAuthnService {
   private baseUrl: string
@@ -10,10 +19,11 @@ export class WebAuthnService {
     this.baseUrl = baseUrl
   }
 
-  async getRegistrationOptions(): Promise<PublicKeyCredentialCreationOptions> {
+  async getRegistrationOptions(): Promise<PasskeyOptions<PublicKeyCredentialCreationOptions>> {
     const response = await fetch(`${this.baseUrl}/api/passkey/register/options`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: '{}',
     })
 
     if (!response.ok) {
@@ -21,15 +31,19 @@ export class WebAuthnService {
     }
 
     const data = await response.json()
+    const options = data.options
     return {
-      ...data,
-      challenge: this.base64UrlToBuffer(data.challenge),
-      user: {
-        ...data.user,
-        id: this.base64UrlToBuffer(data.user.id),
+      options: {
+        ...options,
+        challenge: this.base64UrlToBuffer(options.challenge),
+        user: {
+          ...options.user,
+          id: this.base64UrlToBuffer(options.user.id),
+        },
+        pubKeyCredParams: options.pubKeyCredParams,
+        rp: options.rp,
       },
-      pubKeyCredParams: data.pubKeyCredParams,
-      rp: data.rp,
+      state: data.state,
     }
   }
 
@@ -41,10 +55,11 @@ export class WebAuthnService {
     return credential as unknown as PublicKeyCredential
   }
 
-  async getAuthenticationOptions(): Promise<PublicKeyCredentialRequestOptions> {
+  async getAuthenticationOptions(): Promise<PasskeyOptions<PublicKeyCredentialRequestOptions>> {
     const response = await fetch(`${this.baseUrl}/api/passkey/login/options`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: '{}',
     })
 
     if (!response.ok) {
@@ -52,13 +67,17 @@ export class WebAuthnService {
     }
 
     const data = await response.json()
+    const options = data.options
     return {
-      ...data,
-      challenge: this.base64UrlToBuffer(data.challenge),
-      allowCredentials: data.allowCredentials?.map((cred: any) => ({
-        ...cred,
-        id: this.base64UrlToBuffer(cred.id),
-      })),
+      options: {
+        ...options,
+        challenge: this.base64UrlToBuffer(options.challenge),
+        allowCredentials: options.allowCredentials?.map((cred: any) => ({
+          ...cred,
+          id: this.base64UrlToBuffer(cred.id),
+        })),
+      },
+      state: data.state,
     }
   }
 
@@ -70,7 +89,10 @@ export class WebAuthnService {
     return credential as unknown as PublicKeyCredential
   }
 
-  async verifyAuthentication(credential: PublicKeyCredential): Promise<{ token: string; user: any }> {
+  async verifyAuthentication(
+    credential: PublicKeyCredential,
+    state: string
+  ): Promise<{ token: string; user: any }> {
     const response = credential.response as AuthenticatorAssertionResponse
     const body = {
       method: 'POST',
@@ -89,6 +111,7 @@ export class WebAuthnService {
           },
           type: credential.type,
         },
+        state,
       })
     }
 

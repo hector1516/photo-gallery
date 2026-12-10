@@ -1,26 +1,27 @@
-"""WebAuthn (passkey) endpoints.
+"""WebAuthn (passkey) endpoints — tabla compartida `HUB_Passkeys`.
 
-Registro y login con passkey usando `webauthn==2.5.0`.
+Las passkeys son las MISMAS de Admon y Field: tabla `HUB_Passkeys`, RP raíz
+`ecc-sa.com.mx`. El `RpId` de la credencial debe coincidir con `RP_ID`; las
+legacy de Field (`field.ecc-sa.com.mx`) no se pueden usar aquí porque el
+navegador exige que el rpId coincida con el dominio de la página.
 
 - Login discoverable: el cliente pide opciones sin email y el navegador elige
-  la credencial; el backend resuelve al usuario por `credential_id` en la tabla
-  `dbo.Passkeys`.
-- Login con email: las credenciales del usuario van en `allowCredentials`.
-- Todo challenge es de un solo uso y caduca a los 5 minutos.
+  la credencial; el backend resuelve al usuario por `CredentialId`.
+- El challenge viaja en un JWT (sobrevive reinicios y varios workers) y
+  caduca a los 5 minutos.
 - No se emite token sin verificar la firma contra la llave pública guardada.
 """
 import base64
 import json
 import os
-import secrets
-import threading
 import time
-from datetime import datetime, timedelta
 from typing import Optional
+from urllib.parse import urlparse
 
+import jwt as pyjwt
 import pymssql
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, EmailStr
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel
 from webauthn import (
     generate_authentication_options,
     generate_registration_options,
@@ -29,6 +30,7 @@ from webauthn import (
     verify_registration_response,
 )
 from webauthn.helpers.structs import (
+    AuthenticatorAttachment,
     AuthenticatorSelectionCriteria,
     AuthenticatorTransport,
     PublicKeyCredentialDescriptor,
@@ -41,158 +43,179 @@ from .db import get_connection
 
 router = APIRouter(prefix="/api/passkey", tags=["passkey"])
 
-# RP configuration
+# --- Configuración ---------------------------------------------------------
+# El RP es el raíz: `photos.ecc-sa.com.mx` cuelga de `ecc-sa.com.mx`, así que
+# el navegador acepta la credencial registrada en Admon con el mismo rpId.
 RP_ID = os.getenv("WEBAUTHN_RP_ID", "ecc-sa.com.mx")
-RP_NAME = "ECCSA Photo Gallery"
-ORIGIN = os.getenv("WEBAUTHN_ORIGIN", "https://photos.ecc-sa.com.mx")
+RP_NAME = "ECCSA"
+CHALLENGE_TTL = 5 * 60
+SECRET_CONFIG_KEY = "photo_gallery_passkey_secret"
 
-CHALLENGE_TTL_MINUTES = 5
-
-# In-memory challenge store: clave = challenge en base64url.
-CHALLENGES: dict[str, dict] = {}
-
-_MISSING_TABLE = (
-    "Falta la tabla dbo.Passkeys. Aplica backend/sql/passkeys.sql en la base de datos."
-)
+_secret_cache: dict[str, str] = {}
 
 
-# ---------------------------------------------------------------------------
-# Pydantic models
-# ---------------------------------------------------------------------------
+# --- Modelos ---------------------------------------------------------------
+
+
+class PasskeyLoginStart(BaseModel):
+    email: Optional[str] = None
+
+
+class PasskeyLoginFinish(BaseModel):
+    credential: dict
+    state: str
 
 
 class PasskeyRegisterStart(BaseModel):
-    email: Optional[EmailStr] = None
-    username: Optional[str] = None
+    email: Optional[str] = None
     display_name: Optional[str] = None
 
 
 class PasskeyRegisterFinish(BaseModel):
     credential: dict
-    email: Optional[EmailStr] = None
+    state: str
 
 
-class PasskeyLoginStart(BaseModel):
-    email: Optional[EmailStr] = None
-
-
-class PasskeyLoginFinish(BaseModel):
-    credential: dict
-    email: Optional[EmailStr] = None
-
-
-# ---------------------------------------------------------------------------
-# Encoding helpers
-# ---------------------------------------------------------------------------
+# --- Encoding --------------------------------------------------------------
 
 
 def base64url_to_bytes(b64url: str) -> bytes:
-    """Convert base64url string to bytes."""
+    """base64url (sin padding) -> bytes."""
     padding = "=" * (-len(b64url) % 4)
     return base64.urlsafe_b64decode(b64url + padding)
 
 
 def bytes_to_base64url(data: bytes) -> str:
-    """Convert bytes to base64url string (unpadded)."""
-    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+    """bytes -> base64url (sin padding)."""
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
 
 
-def generate_challenge() -> str:
-    """Generate a random challenge for WebAuthn."""
-    return bytes_to_base64url(secrets.token_bytes(32))
+# --- Secreto de los challenges --------------------------------------------
 
 
-def _normalize_challenge(challenge: str) -> str:
-    return bytes_to_base64url(base64url_to_bytes(challenge))
+def _passkey_secret() -> str:
+    """Secreto HS256 para los JWT de los challenges.
 
+    Orden: env PASSKEY_JWT_SECRET > HUB_Config 'photo_gallery_passkey_secret'
+    (se genera y persiste la primera vez).
+    """
+    if _secret_cache.get("secret"):
+        return _secret_cache["secret"]
+    env = os.getenv("PASSKEY_JWT_SECRET")
+    if env:
+        _secret_cache["secret"] = env
+        return env
 
-# ---------------------------------------------------------------------------
-# Challenge store
-# ---------------------------------------------------------------------------
-
-
-def cleanup_expired_challenges() -> None:
-    """Borra challenges expirados (limpieza perezosa, en cada request)."""
-    now = datetime.now()
-    expired = [key for key, data in list(CHALLENGES.items()) if data["expires"] < now]
-    for key in expired:
-        CHALLENGES.pop(key, None)
-
-
-def _save_challenge(challenge: str, kind: str, email: Optional[str]) -> None:
-    CHALLENGES[_normalize_challenge(challenge)] = {
-        "challenge": challenge,
-        "type": kind,
-        "email": email,
-        "expires": datetime.now() + timedelta(minutes=CHALLENGE_TTL_MINUTES),
-    }
-
-
-def _challenge_from_credential(credential: dict) -> str:
-    """Extrae el challenge del clientDataJSON de la credencial."""
+    conn = get_connection()
     try:
-        client_data_json = credential["response"]["clientDataJSON"]
-        client_data = json.loads(base64url_to_bytes(client_data_json))
-        challenge = client_data["challenge"]
-    except Exception:
-        raise HTTPException(status_code=400, detail="Challenge expirado o inválido")
-    if not isinstance(challenge, str) or not challenge:
-        raise HTTPException(status_code=400, detail="Challenge expirado o inválido")
-    return _normalize_challenge(challenge)
+        cursor = conn.cursor(as_dict=True)
+        cursor.execute("SELECT Valor FROM HUB_Config WHERE Clave = %s", (SECRET_CONFIG_KEY,))
+        row = cursor.fetchone()
+        secret = (row.get("Valor") or "").strip() if row else ""
+        if not secret:
+            secret = base64.urlsafe_b64encode(os.urandom(48)).decode("ascii").rstrip("=")
+            cursor.execute(
+                "UPDATE HUB_Config SET Valor = %s, Actualizado = GETDATE() WHERE Clave = %s",
+                (secret, SECRET_CONFIG_KEY),
+            )
+            if cursor.rowcount == 0:
+                cursor.execute(
+                    "INSERT INTO HUB_Config (Clave, Valor, Actualizado) VALUES (%s, %s, GETDATE())",
+                    (SECRET_CONFIG_KEY, secret),
+                )
+            conn.commit()
+    finally:
+        conn.close()
+    _secret_cache["secret"] = secret
+    return secret
 
 
-def _take_challenge(challenge: str, kind: str) -> dict:
-    """Devuelve y consume el challenge (un solo uso)."""
-    record = CHALLENGES.get(challenge)
-    if not record or record["type"] != kind or record["expires"] < datetime.now():
-        raise HTTPException(status_code=400, detail="Challenge expirado o inválido")
-    CHALLENGES.pop(challenge, None)
-    return record
+# --- Origin ----------------------------------------------------------------
 
 
-# ---------------------------------------------------------------------------
-# DB helpers
-# ---------------------------------------------------------------------------
+def _is_allowed_origin(origin: str) -> bool:
+    """Allowlist: https://ecc-sa.com.mx o cualquier subdominio
+    (*.ecc-sa.com.mx), más localhost para desarrollo."""
+    if not origin:
+        return False
+    p = urlparse(origin)
+    if p.hostname in ("localhost", "127.0.0.1"):
+        return True
+    if p.scheme != "https":
+        return False
+    host = p.hostname or ""
+    return host == "ecc-sa.com.mx" or host.endswith(".ecc-sa.com.mx")
 
 
-def _passkeys_table_ready(cursor) -> bool:
-    cursor.execute("SELECT OBJECT_ID('dbo.Passkeys', 'U')")
-    row = cursor.fetchone()
-    return bool(row and row[0] is not None)
+def _origin_for_request(request: Request) -> str:
+    """Origin real de la petición, validado contra la allowlist."""
+    origin = request.headers.get("origin", "") if request else ""
+    if not _is_allowed_origin(origin):
+        raise HTTPException(status_code=400, detail="Origin no permitido")
+    return origin
 
 
-def _require_passkeys_table(cursor) -> None:
-    if not _passkeys_table_ready(cursor):
-        raise HTTPException(status_code=500, detail=_MISSING_TABLE)
+# --- Challenges (JWT stateless) -------------------------------------------
 
 
-def _find_active_user(cursor, email: str):
+def _issue_challenge(purpose: str):
+    """Challenge aleatorio envuelto en JWT stateless (seguro entre reinicios)."""
+    raw = os.urandom(32)
+    now = int(time.time())
+    token = pyjwt.encode(
+        {"purpose": purpose, "ch": bytes_to_base64url(raw), "iat": now, "exp": now + CHALLENGE_TTL},
+        _passkey_secret(),
+        algorithm="HS256",
+    )
+    return token, raw
+
+
+def _read_challenge(state: str, purpose: str) -> bytes:
+    try:
+        data = pyjwt.decode(state, _passkey_secret(), algorithms=["HS256"])
+    except pyjwt.ExpiredSignatureError:
+        raise HTTPException(status_code=400, detail="Desafío expirado, intenta de nuevo")
+    except pyjwt.InvalidTokenError:
+        raise HTTPException(status_code=400, detail="Desafío inválido")
+    if data.get("purpose") != purpose or not data.get("ch"):
+        raise HTTPException(status_code=400, detail="Desafío inválido")
+    return base64url_to_bytes(data["ch"])
+
+
+# --- DB --------------------------------------------------------------------
+
+
+def _user_by_id(cursor, user_id: int):
     cursor.execute(
-        "SELECT Id, Nombre, Email FROM HUB_Users WHERE LTRIM(RTRIM(Email)) = %s AND Activo = 1",
+        "SELECT Id, Nombre, Email FROM HUB_Users WHERE Id = %s AND Activo = 1",
+        (user_id,),
+    )
+    return cursor.fetchone()
+
+
+def _user_by_email(cursor, email: str):
+    cursor.execute(
+        "SELECT Id, Nombre, Email FROM HUB_Users "
+        "WHERE LTRIM(RTRIM(Email)) = %s AND Activo = 1",
         (email.strip().lower(),),
     )
     return cursor.fetchone()
 
 
-def _passkeys_for_email(cursor, email: str):
+def _passkeys_for_user(cursor, user_id: int):
+    """Credenciales del usuario con el rpId de esta app."""
     cursor.execute(
-        "SELECT credential_id, transports FROM dbo.Passkeys WHERE LTRIM(RTRIM(email)) = %s",
-        (email.strip().lower(),),
+        "SELECT CredentialId, Transports FROM HUB_Passkeys "
+        "WHERE IdUsuario = %s AND RpId = %s ORDER BY FechaCreacion DESC",
+        (user_id, RP_ID),
     )
     return cursor.fetchall()
 
 
-def _credential_id_of(credential: dict) -> str:
-    raw = credential.get("id") or credential.get("rawId")
-    if not isinstance(raw, str) or not raw:
-        raise HTTPException(status_code=400, detail="Passkey inválida")
-    return _normalize_challenge(raw)
-
-
 def _parse_transports(value) -> list:
+    known = {t.value for t in AuthenticatorTransport}
     if not value:
         return []
-    known = {t.value for t in AuthenticatorTransport}
     if isinstance(value, str):
         items = [part.strip() for part in value.split(",")]
     else:
@@ -200,11 +223,11 @@ def _parse_transports(value) -> list:
     return [AuthenticatorTransport(item) for item in items if item in known]
 
 
-def _transports_string(credential: dict) -> Optional[str]:
+def _transports_string(credential: dict) -> str:
     response = credential.get("response") or {}
     transports = response.get("transports") or credential.get("transports") or []
     valid = sorted({t.value for t in _parse_transports(transports)})
-    return ",".join(valid) if valid else None
+    return ",".join(valid)
 
 
 def _descriptor(credential_id: str, transports) -> PublicKeyCredentialDescriptor:
@@ -215,7 +238,15 @@ def _descriptor(credential_id: str, transports) -> PublicKeyCredentialDescriptor
     )
 
 
+def _credential_id_of(credential: dict) -> str:
+    raw = credential.get("id") or credential.get("rawId")
+    if not isinstance(raw, str) or not raw:
+        raise HTTPException(status_code=400, detail="Passkey inválida")
+    return raw
+
+
 def _issue_token(user) -> dict:
+    """Token simple `email|timestamp`, el mismo contrato que Admon y Field."""
     user_id, nombre, email = user
     timestamp = int(time.time())
     return {
@@ -225,16 +256,19 @@ def _issue_token(user) -> dict:
     }
 
 
-# ---------------------------------------------------------------------------
-# Login
-# ---------------------------------------------------------------------------
+def _current_user(authorization: str | None = Header(None), token: str | None = None):
+    """Sesión válida (mismo `email|timestamp` que usa Admon)."""
+    from .main import get_current_user, get_token
+
+    return get_current_user(get_token(authorization=authorization, token=token))
+
+
+# --- Login -----------------------------------------------------------------
 
 
 @router.post("/login/options")
-async def passkey_login_options(body: Optional[PasskeyLoginStart] = None):
+def passkey_login_options(body: Optional[PasskeyLoginStart] = None):
     """Opciones de autenticación. Acepta body vacío (flujo discoverable)."""
-    cleanup_expired_challenges()
-
     email = body.email.strip().lower() if body and body.email else None
     allow_credentials: list[PublicKeyCredentialDescriptor] = []
 
@@ -242,187 +276,183 @@ async def passkey_login_options(body: Optional[PasskeyLoginStart] = None):
         conn = get_connection()
         try:
             cursor = conn.cursor()
-            user = _find_active_user(cursor, email)
+            user = _user_by_email(cursor, email)
             if not user:
                 raise HTTPException(status_code=404, detail="Usuario no encontrado")
-            _require_passkeys_table(cursor)
             allow_credentials = [
                 _descriptor(credential_id, transports)
-                for credential_id, transports in _passkeys_for_email(cursor, email)
+                for credential_id, transports in _passkeys_for_user(cursor, user[0])
             ]
         finally:
             conn.close()
 
     options = generate_authentication_options(
         rp_id=RP_ID,
-        allow_credentials=allow_credentials,
-        user_verification=UserVerificationRequirement.REQUIRED,
+        allow_credentials=allow_credentials or None,
+        user_verification=UserVerificationRequirement.PREFERRED,
         timeout=60000,
     )
-    payload = json.loads(options_to_json(options))
-    _save_challenge(payload["challenge"], "login", email)
-    return payload
+    state, _challenge = _issue_challenge("login")
+    return {"options": json.loads(options_to_json(options)), "state": state, "rp": RP_ID}
 
 
 @router.post("/login/verify")
-async def passkey_login_verify(body: PasskeyLoginFinish):
+def passkey_login_verify(body: PasskeyLoginFinish, request: Request = None):
     """Verifica la aserción de la passkey y emite el token."""
-    cleanup_expired_challenges()
-
+    challenge = _read_challenge(body.state, "login")
+    origin = _origin_for_request(request)
     credential = body.credential or {}
-    challenge = _challenge_from_credential(credential)
-    record = _take_challenge(challenge, "login")
-
     credential_id = _credential_id_of(credential)
-    body_email = body.email.strip().lower() if body.email else None
 
     conn = get_connection()
     try:
-        cursor = conn.cursor()
-        _require_passkeys_table(cursor)
-
+        cursor = conn.cursor(as_dict=True)
         cursor.execute(
-            "SELECT id, email, credential_id, public_key, sign_count "
-            "FROM dbo.Passkeys WHERE credential_id = %s",
+            "SELECT p.Id, p.IdUsuario, p.CredentialId, p.PublicKey, p.SignCount, p.RpId, "
+            "u.Id AS UId, u.Nombre, u.Email, u.Activo "
+            "FROM HUB_Passkeys p JOIN HUB_Users u ON u.Id = p.IdUsuario "
+            "WHERE p.CredentialId = %s",
             (credential_id,),
         )
         row = cursor.fetchone()
         if not row:
+            raise HTTPException(status_code=401, detail="Passkey no reconocida en este equipo")
+
+        # Passkeys legacy (field.ecc-sa.com.mx) no sirven aquí: el navegador
+        # exige que el rpId coincida con el dominio actual.
+        cred_rp = (row.get("RpId") or "").strip()
+        if cred_rp != RP_ID:
             raise HTTPException(
-                status_code=400, detail="No hay passkey registrada para este usuario"
+                status_code=401,
+                detail="Tu passkey es de otra app (Field/HUB). Crea una aquí desde Admon.",
             )
+        if not row.get("Activo"):
+            raise HTTPException(status_code=401, detail="Usuario no válido o inactivo")
 
-        passkey_id, stored_email, _stored_cred, public_key, sign_count = row
-        stored_email = str(stored_email).strip().lower()
-
-        if record.get("email") and record["email"] != stored_email:
-            raise HTTPException(status_code=401, detail="Passkey inválida")
-        if body_email and body_email != stored_email:
-            raise HTTPException(status_code=401, detail="Passkey inválida")
-
-        user = _find_active_user(cursor, stored_email)
-        if not user:
-            raise HTTPException(
-                status_code=400, detail="No hay passkey registrada para este usuario"
+        # El userHandle debe corresponder al dueño de la credencial.
+        try:
+            raw_handle = (credential.get("response") or {}).get("userHandle")
+            handle_uid = (
+                int(base64url_to_bytes(raw_handle).decode("utf-8")) if raw_handle else row["IdUsuario"]
             )
+        except Exception:
+            handle_uid = row["IdUsuario"]
+        if handle_uid != row["IdUsuario"]:
+            raise HTTPException(status_code=401, detail="Passkey no válida para este usuario")
 
         try:
             verification = verify_authentication_response(
                 credential=credential,
-                expected_challenge=base64url_to_bytes(challenge),
+                expected_challenge=challenge,
                 expected_rp_id=RP_ID,
-                expected_origin=ORIGIN,
-                credential_public_key=bytes(public_key),
-                credential_current_sign_count=int(sign_count or 0),
-                require_user_verification=True,
+                expected_origin=origin,
+                credential_public_key=base64url_to_bytes(row["PublicKey"]),
+                credential_current_sign_count=int(row["SignCount"] or 0),
+                require_user_verification=False,
             )
         except Exception:
-            raise HTTPException(status_code=401, detail="Passkey inválida")
+            raise HTTPException(status_code=401, detail="No se pudo verificar la passkey")
 
-        cursor.execute(
-            "UPDATE dbo.Passkeys SET sign_count = %s WHERE id = %s",
-            (int(verification.new_sign_count), passkey_id),
-        )
-        conn.commit()
+        # El sign count es anti-replay best effort; no bloquea el login.
+        try:
+            cursor.execute(
+                "UPDATE HUB_Passkeys SET SignCount = %s, UltimoUso = GETDATE() WHERE Id = %s",
+                (int(verification.new_sign_count), row["Id"]),
+            )
+            conn.commit()
+        except Exception:
+            pass
     finally:
         conn.close()
 
-    return _issue_token(user)
+    return _issue_token((row["UId"], row["Nombre"], row["Email"]))
 
 
-# ---------------------------------------------------------------------------
-# Registration
-# ---------------------------------------------------------------------------
+# --- Registro --------------------------------------------------------------
 
 
 @router.post("/register/options")
-async def passkey_register_options(body: Optional[PasskeyRegisterStart] = None):
-    """Opciones para registrar una passkey nueva."""
-    cleanup_expired_challenges()
-
-    if not body or not body.email:
-        raise HTTPException(
-            status_code=400,
-            detail="Se requiere email para registrar una passkey",
-        )
-    email = body.email.strip().lower()
+def passkey_register_options(
+    body: Optional[PasskeyRegisterStart] = None,
+    current_user: dict = Depends(_current_user),
+    request: Request = None,
+):
+    """Opciones para registrar una passkey nueva (requiere sesión)."""
+    _origin_for_request(request)
 
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        user = _find_active_user(cursor, email)
-        if not user:
-            raise HTTPException(status_code=404, detail="Usuario no encontrado")
-        _require_passkeys_table(cursor)
         exclude_credentials = [
             _descriptor(credential_id, transports)
-            for credential_id, transports in _passkeys_for_email(cursor, email)
+            for credential_id, transports in _passkeys_for_user(cursor, current_user["id"])
         ]
     finally:
         conn.close()
 
-    user_id, nombre, _email = user
     options = generate_registration_options(
         rp_id=RP_ID,
         rp_name=RP_NAME,
-        user_name=email,
-        user_id=str(user_id).encode(),
-        user_display_name=(body.display_name or nombre or email),
-        timeout=60000,
+        user_id=str(current_user["id"]).encode("utf-8"),
+        user_name=current_user["email"],
+        user_display_name=(body.display_name if body else None) or current_user["nombre"],
         authenticator_selection=AuthenticatorSelectionCriteria(
-            resident_key=ResidentKeyRequirement.PREFERRED,
-            user_verification=UserVerificationRequirement.REQUIRED,
+            authenticator_attachment=AuthenticatorAttachment.PLATFORM,
+            resident_key=ResidentKeyRequirement.REQUIRED,
+            user_verification=UserVerificationRequirement.PREFERRED,
         ),
-        exclude_credentials=exclude_credentials,
+        exclude_credentials=exclude_credentials or None,
+        timeout=60000,
     )
-    payload = json.loads(options_to_json(options))
-    _save_challenge(payload["challenge"], "register", email)
-    return payload
+    state, _challenge = _issue_challenge("register")
+    return {"options": json.loads(options_to_json(options)), "state": state}
 
 
 @router.post("/register/verify")
-async def passkey_register_verify(body: PasskeyRegisterFinish):
-    """Verifica el attestation y guarda la passkey."""
-    cleanup_expired_challenges()
-
+def passkey_register_verify(
+    body: PasskeyRegisterFinish,
+    current_user: dict = Depends(_current_user),
+    request: Request = None,
+):
+    """Verifica la attestation y guarda la passkey en `HUB_Passkeys`."""
+    challenge = _read_challenge(body.state, "register")
+    origin = _origin_for_request(request)
     credential = body.credential or {}
-    challenge = _challenge_from_credential(credential)
-    record = _take_challenge(challenge, "register")
 
-    email = (body.email or record.get("email") or "").strip().lower()
-    if not email:
-        raise HTTPException(status_code=400, detail="Usuario no encontrado")
+    try:
+        verification = verify_registration_response(
+            credential=credential,
+            expected_challenge=challenge,
+            expected_rp_id=RP_ID,
+            expected_origin=origin,
+            require_user_verification=False,
+        )
+    except Exception:
+        raise HTTPException(status_code=400, detail="No se pudo registrar la passkey")
+
+    cred_id = bytes_to_base64url(verification.credential_id)
+    pubkey = bytes_to_base64url(verification.credential_public_key)
+    transports = _transports_string(credential)
+    label = "Mi equipo"[:100]
 
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        _require_passkeys_table(cursor)
-
-        user = _find_active_user(cursor, email)
-        if not user:
-            raise HTTPException(status_code=404, detail="Usuario no encontrado")
-
-        try:
-            verification = verify_registration_response(
-                credential=credential,
-                expected_challenge=base64url_to_bytes(challenge),
-                expected_rp_id=RP_ID,
-                expected_origin=ORIGIN,
-                require_user_verification=True,
-            )
-        except Exception:
-            raise HTTPException(status_code=401, detail="Passkey inválida")
-
-        credential_id = bytes_to_base64url(verification.credential_id)
+        cursor.execute("SELECT Id FROM HUB_Passkeys WHERE CredentialId = %s", (cred_id,))
+        if cursor.fetchone():
+            raise HTTPException(status_code=400, detail="Esta passkey ya está registrada")
         cursor.execute(
-            "INSERT INTO dbo.Passkeys (email, credential_id, public_key, sign_count, transports) "
-            "VALUES (%s, %s, %s, %s, %s)",
+            "INSERT INTO HUB_Passkeys "
+            "(IdUsuario, CredentialId, PublicKey, SignCount, Transports, Etiqueta, RpId) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
             (
-                email,
-                credential_id,
-                bytes(verification.credential_public_key),
+                current_user["id"],
+                cred_id,
+                pubkey,
                 int(verification.sign_count or 0),
-                _transports_string(credential),
+                transports,
+                label,
+                RP_ID,
             ),
         )
         conn.commit()
@@ -431,26 +461,31 @@ async def passkey_register_verify(body: PasskeyRegisterFinish):
     except pymssql.Error as exc:
         message = str(exc)
         if "2601" in message or "2627" in message:
-            raise HTTPException(status_code=409, detail="Passkey ya registrada")
-        raise HTTPException(status_code=500, detail="Error guardando la passkey")
+            raise HTTPException(status_code=409, detail="Esta passkey ya está registrada")
+        raise HTTPException(status_code=500, detail="Error al guardar la passkey")
     finally:
         conn.close()
 
-    return {"success": True, "message": "Passkey registrado correctamente"}
+    return {"ok": True, "message": "Passkey registrada correctamente"}
 
 
-# ---------------------------------------------------------------------------
-# Cleanup thread (la limpieza principal es perezosa; esto solo ayuda)
-# ---------------------------------------------------------------------------
-
-
-def cleanup_loop():
-    while True:
-        time.sleep(300)  # 5 minutes
-        try:
-            cleanup_expired_challenges()
-        except Exception:
-            pass
-
-
-threading.Thread(target=cleanup_loop, daemon=True).start()
+@router.get("/mine")
+def passkey_mine(current_user: dict = Depends(_current_user)):
+    """Passkeys del usuario con el rpId de esta app."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor(as_dict=True)
+        cursor.execute(
+            "SELECT Id, Etiqueta, FechaCreacion, UltimoUso, RpId FROM HUB_Passkeys "
+            "WHERE IdUsuario = %s AND RpId = %s ORDER BY FechaCreacion DESC",
+            (current_user["id"], RP_ID),
+        )
+        rows = [dict(r) for r in cursor.fetchall()]
+    finally:
+        conn.close()
+    for r in rows:
+        for k in ("FechaCreacion", "UltimoUso"):
+            if r.get(k) is not None:
+                r[k] = str(r[k])
+        r["EsNueva"] = (r.get("RpId") or "").strip() == RP_ID
+    return {"passkeys": rows}
