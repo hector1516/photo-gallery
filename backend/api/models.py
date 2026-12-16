@@ -16,6 +16,9 @@ class PhotoOut(BaseModel):
     tamaño: int
     mime_type: str
     created_at: str
+    tipo: Optional[str] = None
+    referencia: Optional[str] = None
+    nota: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -25,6 +28,8 @@ class PhotoUploadResponse(BaseModel):
     id: int
     url: str
     fecha: str
+    tipo: Optional[str] = None
+    referencia: Optional[str] = None
 
 
 class PasskeyLoginStart(BaseModel):

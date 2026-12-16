@@ -15,7 +15,7 @@ import boto3
 import pymssql
 from fastapi import FastAPI, HTTPException, Depends, UploadFile, File, Form, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -132,41 +132,103 @@ def login(body: LoginRequest):
 # Photo endpoints
 # ---------------------------------------------------------------------------
 
-@app.get("/api/photos")
-def list_photos(
-    fecha: str = Query(None, description="Fecha YYYY-MM-DD"),
-    token: str = Depends(get_token),
-):
-    """Lista fotos, opcionalmente filtradas por fecha."""
-    user = get_current_user(token)
+@app.get("/api/storage")
+def storage_info(token: str = Depends(get_token)):
+    """Espacio usado por las fotos (total global)."""
+    get_current_user(token)
     try:
         conn = get_connection()
         cursor = conn.cursor()
-        if fecha:
-            cursor.execute(
-                "SELECT id, fecha, r2_key, tamaño, mime_type, created_at FROM fotos_galeria WHERE fecha = %s ORDER BY created_at DESC",
-                (fecha,),
-            )
-        else:
-            cursor.execute(
-                "SELECT id, fecha, r2_key, tamaño, mime_type, created_at FROM fotos_galeria ORDER BY fecha DESC, created_at DESC"
-            )
+        cursor.execute("SELECT COUNT(*), ISNULL(SUM(tamaño), 0) FROM fotos_galeria")
+        row = cursor.fetchone()
+        conn.close()
+        total_photos = row[0] or 0
+        total_bytes = row[1] or 0
+        total_mb = round(total_bytes / (1024 * 1024), 1)
+        return {
+            "total_photos": total_photos,
+            "total_bytes": total_bytes,
+            "total_mb": total_mb,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error leyendo almacenamiento: {str(e)}")
+
+
+@app.get("/api/albums")
+def list_albums(token: str = Depends(get_token)):
+    """Lista los días (álbumes) que tienen fotos, con conteo y miniatura."""
+    get_current_user(token)
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT fecha, COUNT(*) as total, MIN(id) as first_id "
+            "FROM fotos_galeria GROUP BY fecha ORDER BY fecha DESC"
+        )
         rows = cursor.fetchall()
         conn.close()
 
+        albums = []
+        for row in rows:
+            fecha = str(row[0])
+            albums.append({
+                "fecha": fecha,
+                "total": row[1],
+                "thumbnail_url": f"/api/photos/{row[2]}/image",
+            })
+        return {"albums": albums, "total": len(albums)}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error listando álbumes: {str(e)}")
+
+
+@app.get("/api/photos")
+def list_photos(
+    fecha: str = Query(None, description="Filtrar por fecha YYYY-MM-DD"),
+):
+    """Lista fotos, opcionalmente filtradas por fecha."""
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        base = "SELECT id, fecha, tamaño, mime_type, created_at, tipo, referencia, nota FROM fotos_galeria"
+        if fecha:
+            cursor.execute(base + " WHERE fecha = %s ORDER BY id DESC", (fecha,))
+        else:
+            cursor.execute(base + " ORDER BY fecha DESC, id DESC")
+        rows = cursor.fetchall()
+        conn.close()
         photos = []
         for row in rows:
             photos.append({
                 "id": row[0],
                 "fecha": str(row[1]),
-                "url": photo_url(row[2]),
-                "tamaño": row[3],
-                "mime_type": row[4],
-                "created_at": str(row[5]),
+                "url": f"/api/photos/{row[0]}/image",
+                "tamaño": row[2],
+                "mime_type": row[3],
+                "created_at": str(row[4]),
+                "tipo": row[5],
+                "referencia": row[6],
+                "nota": row[7],
             })
         return {"photos": photos, "total": len(photos)}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error listing photos: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error listando fotos: {str(e)}")
+
+
+def get_photo_image(photo_id: int):
+    """Sirve los bytes de una foto guardada en SQL Server."""
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT mime_type, datos FROM fotos_galeria WHERE id = %s", (photo_id,))
+        row = cursor.fetchone()
+        conn.close()
+        if not row or not row[1]:
+            raise HTTPException(status_code=404, detail="Foto no encontrada")
+        return Response(content=bytes(row[1]), media_type=row[0] or "image/jpeg")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error leyendo foto: {str(e)}")
 
 
 @app.post("/api/upload")
@@ -174,8 +236,17 @@ async def upload_photo(
     file: UploadFile = File(...),
     token: str | None = Form(None),
     authorization: str | None = Header(None),
+    fecha: str | None = Form(None),
+    tipo: str | None = Form(None),
+    referencia: str | None = Form(None),
+    nota: str | None = Form(None),
 ):
-    """Sube una foto a R2 y registra metadata en SQL. Sin atribución de usuario."""
+    """Sube una foto y la registra en SQL. Sin atribución de usuario.
+
+    La fecha es opcional: si no se envía, se usa la del día actual.
+    tipo: REPORTE | VALE | EVIDENCIA | OTRO (opcional)
+    referencia: id/folio relacionado (opcional)
+    """
     user = get_current_user(get_token(authorization=authorization, token=token))
 
     if not file.content_type or not file.content_type.startswith("image/"):
@@ -185,69 +256,69 @@ async def upload_photo(
     if len(data) > 5 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Archivo muy grande (máx 5MB)")
 
+    # Validar la fecha (YYYY-MM-DD) o usar la de hoy
+    if fecha:
+        try:
+            datetime.strptime(fecha, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Fecha inválida (usa AAAA-MM-DD)")
+    else:
+        fecha = datetime.now().strftime("%Y-%m-%d")
+
+    tipo = (tipo or "").strip().upper() or None
+    tipos_ok = {"REPORTE", "VALE", "EVIDENCIA", "OTRO"}
+    if tipo and tipo not in tipos_ok:
+        raise HTTPException(status_code=400, detail="Tipo inválido")
+    referencia = (referencia or "").strip() or None
+    nota = (nota or "").strip() or None
+    if referencia and len(referencia) > 100:
+        referencia = referencia[:100]
+    if nota and len(nota) > 255:
+        nota = nota[:255]
+
     ext = file.filename.split(".")[-1] if file.filename else "jpg"
-    fecha = datetime.now().strftime("%Y-%m-%d")
     r2_key = f"fotos/{fecha}/{uuid.uuid4()}.{ext}"
 
-    # Subir a R2
-    try:
-        r2 = get_r2_client()
-        r2.put_object(
-            Bucket=R2_BUCKET,
-            Key=r2_key,
-            Body=data,
-            ContentType=file.content_type,
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error subiendo a R2: {str(e)}")
-
-    # Registrar metadata en SQL (sin usuario_id)
+    # Guardar la foto en SQL Server (sin R2): datos VARBINARY(MAX)
     try:
         conn = get_connection()
         cursor = conn.cursor()
         cursor.execute(
-            "INSERT INTO fotos_galeria (fecha, r2_key, tamaño, mime_type) VALUES (%s, %s, %s, %s)",
-            (fecha, r2_key, len(data), file.content_type),
+            "INSERT INTO fotos_galeria (fecha, r2_key, tamaño, mime_type, datos, tipo, referencia, nota) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (fecha, r2_key, len(data), file.content_type, data, tipo, referencia, nota),
         )
         conn.commit()
         cursor.execute("SELECT @@IDENTITY")
         photo_id = cursor.fetchone()[0]
         conn.close()
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error guardando metadata: {str(e)}")
+        # Compatibilidad: si faltan columnas nuevas, guarda sin clasificacion.
+        try:
+            conn = get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO fotos_galeria (fecha, r2_key, tamaño, mime_type, datos) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (fecha, r2_key, len(data), file.content_type, data),
+            )
+            conn.commit()
+            cursor.execute("SELECT @@IDENTITY")
+            photo_id = cursor.fetchone()[0]
+            conn.close()
+        except Exception:
+            raise HTTPException(status_code=500, detail=f"Error guardando foto: {str(e)}")
 
     return {
         "id": photo_id,
-        "url": photo_url(r2_key),
+        "url": f"/api/photos/{photo_id}/image",
         "fecha": fecha,
+        "tipo": tipo,
+        "referencia": referencia,
     }
 
-
-@app.delete("/api/photos/{photo_id}")
-def delete_photo(photo_id: int, token: str = Depends(get_token)):
-    """Elimina una foto (requiere auth)."""
-    user = get_current_user(token)
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT r2_key FROM fotos_galeria WHERE id = %s", (photo_id,))
-        row = cursor.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Foto no encontrada")
-        r2_key = row[0]
-
-        r2 = get_r2_client()
-        r2.delete_object(Bucket=R2_BUCKET, Key=r2_key)
-
-        cursor.execute("DELETE FROM fotos_galeria WHERE id = %s", (photo_id,))
-        conn.commit()
-        conn.close()
-
-        return {"deleted": photo_id}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error eliminando foto: {str(e)}")
+# Eliminación de fotos deshabilitada: las fotos son compartidas por todo el equipo
+# y no se borran desde la app.
 
 
 # ---------------------------------------------------------------------------
